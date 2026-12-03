@@ -4,8 +4,14 @@ import { normalizeSchoolName } from "../shared/schoolRegistry";
 import { resolveScholarBarangay } from "../shared/scholarBarangayResolver";
 import { getProgramInfo } from "../shared/programRecognition";
 import { SchoolMatchingEngine } from "../server/schoolMatcher";
+import { isStudentActive } from "../shared/constants";
+import { isStudentActiveForProgramGis } from "../shared/programIntelligence";
 
 async function runTypoTests() {
+  assert.equal(isStudentActive("Active"), true);
+  assert.equal(isStudentActive("Dropped"), false);
+  assert.equal(isStudentActiveForProgramGis({ enrollmentStatus: "Dropped" }), false);
+  assert.equal(isStudentActiveForProgramGis({ enrollmentStatus: "Active" }), true);
   // 1. Mojibake, diacritics & glued prefix cleanup
   assert.equal(cleanRawText("BiÃ±an City"), "Binan City");
   assert.equal(cleanRawText("St.Ignatius Inst. & Arts"), "St Ignatius Inst and Arts");
@@ -56,6 +62,7 @@ async function runTypoTests() {
   ];
 
   assert.equal(resolveScholarBarangay({ address: "Brgy.Lankiwa Binan" }, mockBarangays)?.barangayName, "Langkiwa");
+  assert.equal(resolveScholarBarangay({ municipality: "Brgy. Langkiwa, Binan, Laguna" }, mockBarangays)?.barangayName, "Langkiwa");
   assert.equal(resolveScholarBarangay({ address: "Langkewa, BiÃ±an" }, mockBarangays)?.barangayName, "Langkiwa");
   assert.equal(resolveScholarBarangay({ iskolarNiKap: "Malosak" }, mockBarangays)?.barangayName, "Malusak");
   assert.equal(resolveScholarBarangay({ address: "Sto.Tmas, Binan" }, mockBarangays)?.barangayName, "Santo Tomas");
@@ -66,6 +73,7 @@ async function runTypoTests() {
     { province: "Laguna", municipality: "Santa Rosa", barangayName: "De La Paz", latitude: null, longitude: null },
   ];
   assert.equal(resolveScholarBarangay({ barangay: "De La Paz" }, barangaysWithCollision), null);
+  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Santa Rosa" }, barangaysWithCollision)?.key, "santa rosa__de la paz");
   assert.equal(resolveScholarBarangay({ barangay: "De La Pas" }, barangaysWithCollision), null);
   assert.equal(resolveScholarBarangay({ barangay: "De La Pazz", municipality: "City of Santa Rosa" }, barangaysWithCollision)?.municipality, "Santa Rosa");
   assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Pasig" }, barangaysWithCollision), null);

@@ -1,14 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
-} from "@/components/ui/table";
+import type { StudentProcessed } from "@shared/schema";
+import { isStudentActiveForProgramGis } from "@shared/programIntelligence";
+import { isBarangayScholar, resolveScholarBarangay } from "@shared/scholarBarangayResolver";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
@@ -16,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { Search, MapPin, Edit2, Trash2, Plus, Loader2 } from "lucide-react";
 
-export function AdminBarangayRegistry() {
+export function AdminBarangayRegistry({ processedStudents = [] }: { processedStudents?: StudentProcessed[] }) {
   const { data: barangays = [], isLoading } = useQuery<any[]>({ 
     queryKey: ["/api/barangay-registry"] 
   });
@@ -58,7 +53,22 @@ export function AdminBarangayRegistry() {
     }
   });
 
-  const filteredBarangays = barangays.filter(b => {
+  const registry = Array.isArray(barangays) ? barangays : [];
+  const counts = useMemo(() => {
+    const totals = new Map<string, { active: number; dropped: number }>();
+    for (const student of processedStudents) {
+      if (!isBarangayScholar(student.iskolarNiKap)) continue;
+      const resolved = resolveScholarBarangay(student, registry);
+      if (!resolved) continue;
+      const current = totals.get(resolved.key) ?? { active: 0, dropped: 0 };
+      if (student.enrollmentStatus?.toLowerCase() === "dropped") current.dropped++;
+      else if (isStudentActiveForProgramGis(student)) current.active++;
+      totals.set(resolved.key, current);
+    }
+    return totals;
+  }, [processedStudents, barangays]);
+
+  const filteredBarangays = registry.filter(b => {
     if (!search) return true;
     const q = search.toLowerCase();
     return b.barangayName.toLowerCase().includes(q) || b.municipality.toLowerCase().includes(q);
@@ -125,55 +135,35 @@ export function AdminBarangayRegistry() {
         />
       </div>
 
-      <div className="rounded-xl border border-border/60 bg-card overflow-hidden shadow-sm">
-        <Table>
-          <TableHeader className="bg-muted/40">
-            <TableRow>
-              <TableHead>Barangay</TableHead>
-              <TableHead>Municipality</TableHead>
-              <TableHead>Coordinates</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {filteredBarangays.map((b) => (
-              <TableRow key={b.id} className="hover:bg-muted/40">
-                <TableCell className="font-medium text-foreground">{b.barangayName}</TableCell>
-                <TableCell className="text-muted-foreground">{b.municipality}, {b.province}</TableCell>
-                <TableCell>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {b.latitude ? `${b.latitude}, ${b.longitude}` : "Missing GPS"}
-                  </span>
-                </TableCell>
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-2">
-                    <Button variant="ghost" size="sm" onClick={() => openEdit(b)}>
-                      <Edit2 className="h-4 w-4 text-slate-500" />
-                    </Button>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={() => {
-                        if (confirm(`Are you sure you want to delete ${b.barangayName}?`)) {
-                          deleteMutation.mutate(b.id);
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-red-500" />
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-            {filteredBarangays.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={4} className="text-center py-8 text-slate-500">
-                  No barangays found.
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {filteredBarangays.map((b) => {
+          const key = `${b.municipality.toLowerCase()}__${b.barangayName.toLowerCase()}`;
+          const total = counts.get(key) ?? { active: 0, dropped: 0 };
+          const hasGps = b.latitude != null && b.longitude != null;
+          return (
+            <article key={b.id} className="rounded-md border border-border bg-card p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="font-semibold text-foreground break-words">{b.barangayName}</h4>
+                  <p className="text-sm text-muted-foreground">{b.municipality}, {b.province}</p>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  <Button variant="ghost" size="icon" title="Edit barangay" aria-label={`Edit ${b.barangayName}`} onClick={() => openEdit(b)}><Edit2 className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" title="Delete barangay" aria-label={`Delete ${b.barangayName}`} onClick={() => {
+                    if (confirm(`Are you sure you want to delete ${b.barangayName}?`)) deleteMutation.mutate(b.id);
+                  }}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                </div>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-3 text-sm">
+                <div><span className="block text-xs text-muted-foreground">Active scholars</span><strong>{total.active}</strong></div>
+                <div><span className="block text-xs text-muted-foreground">Dropped</span><strong>{total.dropped}</strong></div>
+              </div>
+              <p className="mt-3 font-mono text-xs text-muted-foreground">{hasGps ? `${b.latitude}, ${b.longitude}` : "GPS missing"}</p>
+              {!b.isActive && <p className="mt-1 text-xs text-amber-600">Inactive</p>}
+            </article>
+          );
+        })}
+        {filteredBarangays.length === 0 && <p className="py-8 text-sm text-muted-foreground">No barangays found.</p>}
       </div>
 
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>

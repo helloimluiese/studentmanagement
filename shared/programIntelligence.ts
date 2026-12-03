@@ -1,4 +1,5 @@
 import type { SchoolRegistry, StudentProcessed } from "./schema";
+import { isStudentActive } from "./constants";
 import {
   ALL_PROGRAM_FILTER,
   PROGRAM_CATALOG,
@@ -52,8 +53,7 @@ export function distributionMatchesFilters(entry: ProgramDistributionEntry, filt
 }
 
 export function isStudentActiveForProgramGis(student: Pick<StudentProcessed, "enrollmentStatus">) {
-  // Always return true to ensure the overall total matches the Google Sheet perfectly.
-  return true;
+  return isStudentActive(student.enrollmentStatus);
 }
 
 export function getProgramOptions(processedStudents: StudentProcessed[]) {

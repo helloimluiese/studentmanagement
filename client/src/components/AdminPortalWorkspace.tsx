@@ -24,6 +24,7 @@ import {
   Trash2,
   UserCircle2,
   Users,
+  UserMinus,
   MapPin,
   ChevronLeft,
   ChevronRight,
@@ -32,8 +33,8 @@ import {
 import { UnmappedSmartMapperModal } from "./UnmappedSmartMapperModal";
 import type { Import, SchoolRegistry as School, StudentProcessed } from "@shared/schema";
 import { hasCoordinates } from "@shared/schoolRegistry";
-import { GEO_BOUNDS } from "@shared/constants";
-import { ALL_PROGRAM_FILTER, getFullCatalog, setDynamicCatalog, normalizeStudentProgramValue, recognizeProgram, getDepartmentColor, getPinColorByProgram } from "@shared/programIntelligence";
+import { GEO_BOUNDS, isStudentActive } from "@shared/constants";
+import { ALL_PROGRAM_FILTER, getFullCatalog, setDynamicCatalog, normalizeStudentProgramValue, recognizeProgram, getDepartmentColor, getPinColorByProgram, isStudentActiveForProgramGis } from "@shared/programIntelligence";
 import { formatAdmissionLabel, parseStudentNumberTag } from "@/lib/adminPortalUtils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -165,6 +166,7 @@ export function AdminPortalWorkspace({
   const [studentsTab, setStudentsTab] = useState<"directory" | "feed">("directory");
   const { toast } = useToast();
   const { user } = useAuth();
+  const isStaff = user?.role === "staff";
 
   const [feedSearch, setFeedSearch] = useState("");
   const [feedSelected, setFeedSelected] = useState<Set<number>>(new Set());
@@ -302,6 +304,13 @@ export function AdminPortalWorkspace({
       toast({ title: "Update failed", description: String(e), variant: "destructive" });
     } finally {
       setIsStudentBulkAction(false);
+    }
+  };
+
+  const markDropped = (ids: number[]) => {
+    if (ids.length && confirm(`Mark ${ids.length} student${ids.length === 1 ? "" : "s"} as dropped? Active GIS counts will decrease.`)) {
+      void updateStudentStatusByIds(ids, "Dropped");
+      setStudentSelected(new Set());
     }
   };
 
@@ -471,12 +480,13 @@ export function AdminPortalWorkspace({
     const mapped = studentRows.filter((row) => row.schoolRegistryId && row.mappingStatus !== "needs_review" && row.mappingStatus !== "pending").length;
     const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     return {
-      total: studentRows.length,
+      total: active,
       active,
       mapped,
       unmapped: studentRows.length - mapped,
       newStudents: studentRows.filter((row) => new Date(row.syncedAt).getTime() >= weekAgo).length,
       archived,
+      dropped: studentRows.filter((row) => row.enrollmentStatus?.toLowerCase() === "dropped").length,
     };
   }, [studentRows]);
 
@@ -484,7 +494,7 @@ export function AdminPortalWorkspace({
     // 1. Admission Demographics (Pie Chart)
     const admissionMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       const type = s.admissionType || "Unknown";
       admissionMap.set(type, (admissionMap.get(type) || 0) + 1);
     });
@@ -495,7 +505,7 @@ export function AdminPortalWorkspace({
     const programMap = new Map<string, number>();
     const deptMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       if (s.program && s.program !== "Unknown") {
         programMap.set(s.program, (programMap.get(s.program) || 0) + 1);
       }
@@ -516,7 +526,7 @@ export function AdminPortalWorkspace({
     // Standalone Programs
     const standaloneProgramMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       if (s.college && s.college.toLowerCase().includes("standalone") && s.program && s.program !== "Unknown") {
         standaloneProgramMap.set(s.program, (standaloneProgramMap.get(s.program) || 0) + 1);
       }
@@ -530,7 +540,7 @@ export function AdminPortalWorkspace({
     // 3. Geographic Distribution (Bar Chart)
     const geoMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       const mun = s.municipality || "Laguna";
       geoMap.set(mun, (geoMap.get(mun) || 0) + 1);
     });
@@ -548,7 +558,7 @@ export function AdminPortalWorkspace({
       trendMap.set(d.toISOString().slice(0, 10), 0);
     }
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       const dStr = new Date(s.syncedAt).toISOString().slice(0, 10);
       if (trendMap.has(dStr)) {
         trendMap.set(dStr, trendMap.get(dStr)! + 1);
@@ -559,7 +569,7 @@ export function AdminPortalWorkspace({
     // 5. Top Feeder Schools (Bar Chart)
     const feederMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       const matchedSchool = s.schoolRegistryId ? schools.find(sch => sch.id === s.schoolRegistryId) : null;
       let schoolName = matchedSchool ? matchedSchool.schoolName : (s.lastSchoolName || "Unspecified");
       if (schoolName !== "Unspecified") {
@@ -577,7 +587,7 @@ export function AdminPortalWorkspace({
     // 6. Year Level Distribution (Donut Chart)
     const yearMap = new Map<string, number>();
     studentRows.forEach(s => {
-      if (s.enrollmentStatus === "Archived") return;
+      if (!isStudentActive(s.enrollmentStatus)) return;
       let yr = s.yearLevel || "Unspecified";
       if (yr.includes("1") || yr.toLowerCase().includes("first")) yr = "1st Year";
       else if (yr.includes("2") || yr.toLowerCase().includes("second")) yr = "2nd Year";
@@ -714,12 +724,12 @@ export function AdminPortalWorkspace({
     return "Pending";
   }
 
-  const navItems = sectionTabs(queueSchools.length);
+  const navItems = isStaff ? sectionTabs(queueSchools.length).filter(item => item.value === "students") : sectionTabs(queueSchools.length);
 
   return (
     <div className="admin-portal-shell flex h-full min-h-0 flex-col overflow-hidden">
       <Tabs
-        value={section}
+        value={isStaff ? "students" : section}
         onValueChange={(v) => onSectionChange(v as AdminPortalSection)}
         className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:flex-row md:gap-4 md:p-4"
       >
@@ -815,7 +825,7 @@ export function AdminPortalWorkspace({
                 ) : (
                   <>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
-                      <StatMini title="Total students synced" value={overview.totalStudentsSynced.toLocaleString()} icon={<GraduationCap className="h-4 w-4 text-emerald-500" />} />
+                      <StatMini title="Active students" value={overview.totalStudentsSynced.toLocaleString()} icon={<GraduationCap className="h-4 w-4 text-emerald-500" />} />
                       <StatMini title="Freshmen" value={String(overview.freshmenCount)} sub="SHS → Frosh" icon={<UserCircle2 className="h-4 w-4 text-blue-500" />} />
                       <StatMini title="Transferees" value={String(overview.transfereeCount)} sub="College → Xfer" icon={<ArrowRightLeft className="h-4 w-4 text-purple-500" />} />
                       <StatMini title="Top Program" value={chartData.topPrograms[0]?.name || "None"} sub="Scholar Analytics" icon={<Folder className="h-4 w-4 text-indigo-500" />} />
@@ -1026,18 +1036,19 @@ export function AdminPortalWorkspace({
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4">
               {!studentDataMessage && (
                 <div className="grid grid-cols-2 gap-2 lg:grid-cols-6">
-                  <StudentStat title="Total Students" value={studentStats.total} />
-                  <StudentStat title="OE Students" value={studentStats.active} tone="emerald" />
+                  <StudentStat title="Active Students" value={studentStats.total} />
+                  <StudentStat title="All Records" value={processedStudents.length} tone="emerald" />
                   <StudentStat title="Mapped Students" value={studentStats.mapped} tone="sky" />
                   <StudentStat
                     title="Unmapped Students"
                     value={studentStats.unmapped}
                     tone="amber"
-                    onClick={() => openSmartMapper(null)}
-                    actionLabel={studentStats.unmapped > 0 ? "Click to Generate Mapping →" : "All Mapped ✓"}
+                    onClick={isStaff ? undefined : () => openSmartMapper(null)}
+                    actionLabel={isStaff ? undefined : studentStats.unmapped > 0 ? "Click to Generate Mapping →" : "All Mapped ✓"}
                   />
                   <StudentStat title="New Students" value={studentStats.newStudents} tone="violet" />
                   <StudentStat title="Archived Students" value={studentStats.archived} tone="slate" />
+                  <StudentStat title="Dropped Students" value={studentStats.dropped} tone="amber" />
                 </div>
               )}
 
@@ -1056,7 +1067,7 @@ export function AdminPortalWorkspace({
                   <Users className="h-3.5 w-3.5" />
                   Student Directory
                 </button>
-                <button
+                  {!isStaff && <button
                   type="button"
                   onClick={() => setStudentsTab("feed")}
                   className={cn(
@@ -1068,10 +1079,10 @@ export function AdminPortalWorkspace({
                 >
                   <Activity className="h-3.5 w-3.5" />
                   Live Sync Feed
-                </button>
+                  </button>}
               </div>
 
-              {studentsTab === "directory" ? (
+              {isStaff || studentsTab === "directory" ? (
                 <>
                   <div className="flex flex-col gap-2 rounded-xl border border-border/50 bg-card/60 p-3 shadow-sm backdrop-blur-xl">
                     <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
@@ -1087,6 +1098,9 @@ export function AdminPortalWorkspace({
                         />
                       </div>
                       <div className="flex flex-wrap gap-2">
+                        <Button variant="outline" className="h-9 gap-2 text-xs border-rose-500/30 text-rose-600" disabled={studentSelected.size === 0 || isStudentBulkAction} onClick={() => markDropped(Array.from(studentSelected))}>
+                          <UserMinus className="h-3.5 w-3.5" /> Mark Dropped
+                        </Button>
                         <Button
                           variant="outline"
                           className="h-9 gap-2 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60"
@@ -1096,7 +1110,7 @@ export function AdminPortalWorkspace({
                           <Download className="h-3.5 w-3.5" />
                           Export Selected
                         </Button>
-                        <Button
+                        {!isStaff && <Button
                           variant="outline"
                           className="h-9 gap-2 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60"
                           disabled={studentSelected.size === 0 || isStudentBulkAction}
@@ -1104,8 +1118,8 @@ export function AdminPortalWorkspace({
                         >
                           <Archive className="h-3.5 w-3.5" />
                           Archive Selected
-                        </Button>
-                        <Button
+                        </Button>}
+                        {!isStaff && <Button
                           variant="outline"
                           className="h-9 gap-2 text-xs border-rose-500/30 text-rose-500 hover:bg-rose-500/10 hover:text-rose-400"
                           disabled={studentSelected.size === 0 || isStudentBulkAction}
@@ -1113,7 +1127,7 @@ export function AdminPortalWorkspace({
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Delete Selected
-                        </Button>
+                        </Button>}
                       </div>
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
@@ -1187,7 +1201,7 @@ export function AdminPortalWorkspace({
                               <TableCell className="max-w-[230px]" title={student.lastSchoolName}>
                                 <div className="flex items-center gap-1.5">
                                   <span className="truncate text-foreground/90">{student.lastSchoolName}</span>
-                                  {(!student.schoolRegistryId || student.mappingStatus === "needs_review" || student.mappingStatus === "pending") && (
+                                  {!isStaff && (!student.schoolRegistryId || student.mappingStatus === "needs_review" || student.mappingStatus === "pending") && (
                                     <button
                                       type="button"
                                       onClick={() => openSmartMapper(student.lastSchoolName)}
@@ -1207,6 +1221,8 @@ export function AdminPortalWorkspace({
                                   <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={() => setViewingStudent(student)} title="View student">
                                     <Eye className="h-3.5 w-3.5" />
                                   </Button>
+                                  {student.enrollmentStatus?.toLowerCase() !== "dropped" && <Button variant="ghost" size="icon" className="h-8 w-8 text-rose-600" disabled={isStudentBulkAction} onClick={() => markDropped([student.id])} title="Mark dropped" aria-label={`Mark ${student.fullName} dropped`}><UserMinus className="h-3.5 w-3.5" /></Button>}
+                                  {!isStaff && <>
                                   <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={() => startEditStudent(student)} title="Edit student">
                                     <Edit className="h-3.5 w-3.5" />
                                   </Button>
@@ -1216,6 +1232,7 @@ export function AdminPortalWorkspace({
                                   <Button variant="ghost" size="icon" className="h-8 w-8 text-rose-500 hover:text-rose-400 hover:bg-rose-500/10" onClick={() => deleteStudentsByIds([student.id])} title="Delete student">
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </Button>
+                                  </>}
                                 </div>
                               </TableCell>
                             </TableRow>
@@ -1372,7 +1389,7 @@ export function AdminPortalWorkspace({
               <TabsContent value="barangays" className="flex-1 min-h-0 m-0 w-full data-[state=inactive]:hidden flex flex-col">
                 <ScrollArea className="flex-1 h-full w-full">
                   <div className="p-4 sm:p-6 lg:p-8 w-full">
-                    <AdminBarangayRegistry />
+                    <AdminBarangayRegistry processedStudents={processedStudents} />
                   </div>
                 </ScrollArea>
               </TabsContent>
@@ -1532,7 +1549,7 @@ export function AdminPortalWorkspace({
                         )}
                       >
                         <UserCircle2 className="h-3.5 w-3.5" />
-                        Admin Accounts
+                        Head & Staff
                       </button>
                       <button
                         type="button"
@@ -1563,9 +1580,9 @@ export function AdminPortalWorkspace({
                     </section>
                   )}
 
-                  <section className={cn("min-w-0 space-y-4", settingsPanel !== "admins" && "hidden")}>
+                  {user?.role === "admin" && <section className={cn("min-w-0 space-y-4", settingsPanel !== "admins" && "hidden")}>
                     <AdminAccountsSettings />
-                  </section>
+                  </section>}
 
                   <section className={cn("min-w-0 space-y-4", settingsPanel !== "themes" && "hidden")}>
                     <AdminThemeSettings />
@@ -1890,7 +1907,7 @@ function enrichStudentRow(student: StudentProcessed, schools: School[]): Managed
 }
 
 function isMapActiveStatus(status?: string | null) {
-  return status === "OE" || status === "Officially Enrolled" || status === "Enrolled" || !status;
+  return isStudentActive(status);
 }
 
 function uniqueSorted(values: string[]) {

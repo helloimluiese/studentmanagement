@@ -138,7 +138,9 @@ export async function processBatch(records: any[]) {
         importedSource: record.importSource || "Google Sheets Auto-Sync",
         mappingStatus: matchedSchool && hasCoordinates(matchedSchool) ? "mapped" : "needs_review",
         schoolRegistryId: matchedSchool?.id || null,
-        enrollmentStatus: record.enrollmentStatus || "Active",
+        enrollmentStatus: existing[0]?.enrollmentStatus === "Dropped"
+          ? "Dropped"
+          : record.enrollmentStatus || "Active",
       };
 
       if (existing.length > 0) {

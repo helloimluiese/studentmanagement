@@ -5,6 +5,7 @@ import type { StudentProcessed } from "@shared/schema";
 export function useGisOverview() {
   return useQuery({
     queryKey: [api.gis.overview.path],
+    refetchInterval: 15000,
     queryFn: async () => {
       const res = await fetch(api.gis.overview.path, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to load GIS overview");
@@ -16,6 +17,7 @@ export function useGisOverview() {
 export function useProcessedStudents() {
   return useQuery({
     queryKey: [api.gis.processedStudents.path],
+    refetchInterval: 15000,
     queryFn: async () => {
       const res = await fetch(api.gis.processedStudents.path, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to load processed students");

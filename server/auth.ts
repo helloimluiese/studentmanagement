@@ -171,3 +171,10 @@ export function isAdmin(req: Request, res: Response, next: NextFunction) {
   }
   res.status(403).json({ message: "Forbidden: administrator access required." });
 }
+
+export function isStaffOrAdmin(req: Request, res: Response, next: NextFunction) {
+  if (req.isAuthenticated() && req.user && ["admin", "staff"].includes((req.user as SelectUser).role)) {
+    return next();
+  }
+  res.status(403).json({ message: "Forbidden: staff access required." });
+}

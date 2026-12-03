@@ -142,7 +142,9 @@ export function resolveScholarBarangay(
   student: MinimalScholarRecord,
   dbBarangays: any[] = [],
 ): ResolvedBarangayLocation | null {
-  const location = [student.barangay, student.address, student.iskolarNiKap]
+  const municipalityAddress = /,|\b(?:brgy|barangay)\b/i.test(student.municipality ?? "")
+    ? student.municipality : null;
+  const location = [student.barangay, student.address, student.iskolarNiKap, municipalityAddress]
     .map(value => cleanBarangayText(value ?? ""))
     .filter(value => value && !/^(yes|no|true|false|none|null|undefined|n a|[01])$/.test(value));
   if (!location.length) return null;
@@ -165,10 +167,11 @@ export function resolveScholarBarangay(
   };
 
   let locality = normalizeMunicipality(student.municipality);
-  if (locality === "laguna") locality = "";
-  if (!locality && student.address) {
-    const addressSegments = student.address.split(",").map(normalizeMunicipality);
-    const address = ` ${normalizeMunicipality(student.address)} `;
+  if (!index.localities.has(locality)) locality = "";
+  const addressText = student.address || municipalityAddress;
+  if (!locality && addressText) {
+    const addressSegments = addressText.split(",").map(normalizeMunicipality);
+    const address = ` ${normalizeMunicipality(addressText)} `;
     const localities = Array.from(index.localities);
     const named = localities.filter(name => addressSegments.includes(name));
     const mentioned = named.length ? named : localities

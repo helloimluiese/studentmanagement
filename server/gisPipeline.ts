@@ -106,8 +106,7 @@ function parseEnrollmentDate(value?: string | null) {
 }
 
 export function isStudentActiveForGis(status?: string | null) {
-  // Always return true to ensure the overall total matches the Google Sheet perfectly.
-  return true;
+  return isStudentActive(status);
 }
 
 export async function recomputeSchoolStudentCounts() {
@@ -248,10 +247,10 @@ export async function syncStudents(
         iskolarNiKap: record.iskolarNiKap?.trim() || null,
         barangay: scholarLocation?.barangayName ?? (record.barangay?.trim() || null),
         requirements: record.requirements?.trim() || null,
-        enrollmentStatus,
+        enrollmentStatus: existingStudent?.enrollmentStatus === "Dropped" ? "Dropped" : enrollmentStatus,
         enrollmentDate,
         importedSource: normalizeImportedSource(source),
-        archivedAt: enrollmentStatus === "Archived" ? new Date() : null,
+        archivedAt: existingStudent?.enrollmentStatus === "Dropped" ? null : enrollmentStatus === "Archived" ? new Date() : null,
         mappingStatus,
         syncedAt: raw.syncedAt,
       };

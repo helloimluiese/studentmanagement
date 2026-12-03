@@ -276,7 +276,7 @@ export default function Dashboard() {
   const programOptions = useMemo(() => getProgramOptions(processedStudents), [processedStudents, departments]);
   const programSchools = useMemo(() => {
     if (mapViewMode === "scholars") {
-      const scholars = processedStudents.filter(s => isBarangayScholar(s.iskolarNiKap));
+      const scholars = processedStudents.filter(s => isBarangayScholar(s.iskolarNiKap) && isStudentActiveForProgramGis(s));
 
       const brgyMap = new Map<string, any>();
       let virtualIdCounter = 900000;
@@ -352,7 +352,7 @@ export default function Dashboard() {
 
       for (const student of scholars) {
         const resolved = resolveScholarBarangay(student, dbBarangays);
-        const key = resolved?.latitude && resolved.longitude ? resolved.key : unmappedKey;
+        const key = resolved && brgyMap.has(resolved.key) ? resolved.key : unmappedKey;
 
         const entry = brgyMap.get(key);
         if (entry) {
@@ -403,7 +403,7 @@ export default function Dashboard() {
   const filteredProcessedStudents = useMemo(() => {
     let baseStudents = processedStudents;
     if (mapViewMode === "scholars") {
-      baseStudents = processedStudents.filter(s => isBarangayScholar(s.iskolarNiKap));
+      baseStudents = processedStudents.filter(s => isBarangayScholar(s.iskolarNiKap) && isStudentActiveForProgramGis(s));
     }
 
     if (!selectedMapSchoolId) return baseStudents;
@@ -413,7 +413,7 @@ export default function Dashboard() {
       if (brgy) {
         return baseStudents.filter(s => {
           const resolved = resolveScholarBarangay(s, dbBarangays);
-          if (resolved?.latitude && resolved.longitude) {
+          if (resolved && brgy.barangay !== "Unmapped") {
             return (
               resolved.barangayName.toLowerCase() === brgy.barangay.toLowerCase() &&
               resolved.municipality.toLowerCase() === brgy.municipality.toLowerCase()

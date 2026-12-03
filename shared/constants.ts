@@ -8,6 +8,7 @@ export const GEO_BOUNDS = {
 } as const;
 
 export const ACTIVE_ENROLLMENT_STATUSES = [
+  "Active",
   "Enrolled",
   "Officially Enrolled",
   "OE",

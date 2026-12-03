@@ -25,7 +25,7 @@ import {
   barangayRegistry,
 } from "@shared/schema";
 import { eq, and, avg, count, desc, inArray, not, isNull, ne, or } from "drizzle-orm";
-import { isAdmin, hashPassword, comparePasswords } from "./auth";
+import { isAdmin, isStaffOrAdmin, hashPassword, comparePasswords } from "./auth";
 import { authLimiter, uploadLimiter, writeLimiter, publicApiLimiter } from "./security";
 import { logAuditEvent } from "./auditLogger";
 import { enterpriseCache } from "./cache";
@@ -130,13 +130,13 @@ function parsePositiveIntId(raw: string | string[] | undefined): number | null {
 const createUserBodySchema = z.object({
   username: z.string().trim().min(3, "Username must be at least 3 characters").max(64).regex(/^[a-zA-Z0-9._-]+$/, "Username may only contain letters, numbers, dots, underscores, and hyphens"),
   password: z.string().min(8, "Password must be at least 8 characters").max(256),
-  role: z.enum(["admin", "user"]).default("user"),
+  role: z.enum(["admin", "staff", "user"]).default("staff"),
   isActive: z.boolean().optional().default(true),
 });
 
 const updateUserBodySchema = z.object({
   password: z.string().min(8, "Password must be at least 8 characters").max(256).optional(),
-  role: z.enum(["admin", "user"]).optional(),
+  role: z.enum(["admin", "staff", "user"]).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -253,6 +253,9 @@ export async function registerRoutes(
         return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid user update data" });
       }
       const { password, role, isActive } = parsed.data;
+      if (userId === (req.user as any)?.id && (role && role !== "admin" || isActive === false)) {
+        return res.status(400).json({ message: "Cannot remove your own head access" });
+      }
       const updates: any = {};
       if (password) updates.password = await hashPassword(password);
       if (role) updates.role = role;
@@ -796,7 +799,7 @@ export async function registerRoutes(
           previousSchool: getExactOrIncludes(["previous school", "last school", "feeder school", "school name"], ["previous school", "last school", "feeder"]),
           program: getExactOrIncludes(["program", "course", "degree"], ["program", "course"]),
           scholarship: derivedScholarship,
-          municipality: getExactOrIncludes(["municipality", "city", "town"], ["municipality"]) || addressVal,
+          municipality: getExactOrIncludes(["municipality", "city", "town"], ["municipality"]),
           province: getExactOrIncludes(["province"], ["province"]),
           barangay: explicitBarangay || (col11Brgy && !/konskolar/i.test(col11Brgy) ? col11Brgy : undefined),
           address: addressVal,
@@ -1992,11 +1995,15 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.gis.batchUpdateStudentStatus.path, isAdmin, writeLimiter, async (req, res) => {
+  app.post(api.gis.batchUpdateStudentStatus.path, isStaffOrAdmin, writeLimiter, async (req, res) => {
     try {
       const input = api.gis.batchUpdateStudentStatus.input.parse(req.body);
+      if ((req.user as any)?.role === "staff" && input.enrollmentStatus !== "Dropped") {
+        return res.status(403).json({ message: "Staff can only record dropouts." });
+      }
       const result = await batchUpdateProcessedStudentStatus(input.ids, input.enrollmentStatus);
       enterpriseCache.invalidate("gis:");
+      await logAuditEvent({ action: "UPDATE", targetResource: "students_processed", details: `Set ${result.updatedCount} student(s) to ${input.enrollmentStatus}` }, req);
       const action = input.enrollmentStatus === "Archived" ? "archived" : "updated";
       res.json({
         success: true,

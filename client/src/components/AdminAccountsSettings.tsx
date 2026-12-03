@@ -22,7 +22,7 @@ export function AdminAccountsSettings() {
   const [formData, setFormData] = useState({
     username: "",
     password: "",
-    role: "admin",
+    role: "staff",
     isActive: true,
   });
 
@@ -37,7 +37,7 @@ export function AdminAccountsSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
-      toast({ title: "Success", description: "Admin account created successfully" });
+      toast({ title: "Success", description: "Account created successfully" });
       setIsAddOpen(false);
       resetForm();
     },
@@ -53,7 +53,7 @@ export function AdminAccountsSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
-      toast({ title: "Success", description: "Admin account updated successfully" });
+      toast({ title: "Success", description: "Account updated successfully" });
       setEditingUser(null);
       resetForm();
     },
@@ -68,7 +68,7 @@ export function AdminAccountsSettings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
-      toast({ title: "Success", description: "Admin account deleted successfully" });
+      toast({ title: "Success", description: "Account deleted successfully" });
     },
     onError: (err: Error) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -76,7 +76,7 @@ export function AdminAccountsSettings() {
   });
 
   const resetForm = () => {
-    setFormData({ username: "", password: "", role: "admin", isActive: true });
+    setFormData({ username: "", password: "", role: "staff", isActive: true });
   };
 
   const handleSave = () => {
@@ -112,11 +112,11 @@ export function AdminAccountsSettings() {
     <div className="space-y-6 max-w-4xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">Admin Accounts</h3>
-          <p className="text-sm text-slate-500">Manage who has access to the admin portal.</p>
+          <h3 className="text-lg font-semibold">Head & Staff Accounts</h3>
+          <p className="text-sm text-slate-500">Manage staff access and account status.</p>
         </div>
         <Button onClick={() => { resetForm(); setIsAddOpen(true); }} className="gap-2">
-          <UserPlus className="h-4 w-4" /> Add Admin
+          <UserPlus className="h-4 w-4" /> Add Staff
         </Button>
       </div>
 
@@ -136,17 +136,17 @@ export function AdminAccountsSettings() {
               <TableRow><TableCell colSpan={5} className="text-center py-8">Loading accounts...</TableCell></TableRow>
             ) : isError || !users ? (
               <TableRow><TableCell colSpan={5} className="text-center py-8 text-rose-500">
-                Failed to load admin accounts. You may need to refresh the page or log in again.
+                Failed to load accounts. You may need to refresh the page or log in again.
               </TableCell></TableRow>
             ) : users.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="text-center py-8">No admin accounts found</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="text-center py-8">No accounts found</TableCell></TableRow>
             ) : (
               users.map((user) => (
                 <TableRow key={user.id}>
                   <TableCell className="font-medium">{user.username}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={user.role === "admin" ? "bg-violet-50 text-violet-700" : ""}>
-                      {user.role}
+                      {user.role === "admin" ? "Head" : user.role === "staff" ? "Staff" : "User"}
                     </Badge>
                   </TableCell>
                   <TableCell>
@@ -194,9 +194,9 @@ export function AdminAccountsSettings() {
       }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editingUser ? "Edit Admin Account" : "Add New Admin"}</DialogTitle>
+            <DialogTitle>{editingUser ? "Edit Account" : "Add Staff Account"}</DialogTitle>
             <DialogDescription>
-              {editingUser ? "Update credentials and access levels." : "Create a new account with admin access."}
+              {editingUser ? "Update credentials and access levels." : "Create an account for a staff member."}
             </DialogDescription>
           </DialogHeader>
 
@@ -238,7 +238,8 @@ export function AdminAccountsSettings() {
                 <Select value={formData.role} onValueChange={(val) => setFormData(prev => ({ ...prev, role: val }))}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">Administrator</SelectItem>
+                    <SelectItem value="admin">Head</SelectItem>
+                    <SelectItem value="staff">Staff</SelectItem>
                     <SelectItem value="user">User</SelectItem>
                   </SelectContent>
                 </Select>
