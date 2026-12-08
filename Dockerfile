@@ -35,6 +35,8 @@ RUN npm ci --omit=dev --legacy-peer-deps && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/server/data ./server/data
+COPY --from=builder /app/migrations-mysql ./migrations-mysql
+COPY --from=builder /app/script/prepare-gis-release.mjs ./script/prepare-gis-release.mjs
 
 # Prepare upload directory owned by non-root user
 RUN mkdir -p /app/server/uploads && chown -R node:node /app

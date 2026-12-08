@@ -1,0 +1,7 @@
+{
+  "deploy": {
+    "preDeployCommand": ["node script/prepare-gis-release.mjs"],
+    "healthcheckPath": "/ready",
+    "healthcheckTimeout": 120
+  }
+}

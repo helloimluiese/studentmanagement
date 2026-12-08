@@ -104,3 +104,7 @@ For **500–2,000 active users** (students, non-student portal referrers, and ad
 4. To roll back the application, restore the previous application version and leave the schema additions in place. Keep the release backup and an export of any approvals or assignments made since deployment. Restore a pre-migration backup to a separate database if an exact schema rollback is required.
 
 The map counts one row for each usable student number and keeps rows with missing identifiers distinct. The dashboard retains the existing sheet status scope. The school and barangay cohorts are evaluated independently. Barangay counts cover scholarship records and keep a resolved entity's tally when its master coordinates are missing.
+
+### Railway rollout
+
+Railway runs `node script/prepare-gis-release.mjs` on its private network before publishing the app. When GIS schema changes are pending, it copies the application database into a timestamped recovery schema and verifies table row counts before applying migrations. A failed preparation stops the release. The new app must pass `/ready` before Railway routes traffic to it. Review recovery schema retention after verifying the rollout.
