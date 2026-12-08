@@ -27,7 +27,7 @@ const MOJIBAKE_FIXES: Array<[RegExp, string]> = [
  */
 export function cleanRawText(input: string): string {
   if (!input) return "";
-  let text = input;
+  let text = input.replace(/\u00c3\u00b1/g, "\u00f1").replace(/\u00c3\u2018/g, "\u00d1");
 
   for (const [pattern, replacement] of MOJIBAKE_FIXES) {
     text = text.replace(pattern, replacement);
@@ -41,13 +41,13 @@ export function cleanRawText(input: string): string {
 
   // Strip accents/diacritics (Biñan -> Binan, Peña -> Pena)
   text = text
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/ñ/gi, "n");
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "");
+
 
   // Normalize punctuation into spaces
   text = text
-    .replace(/[.,\/#!$%\^*;:{}=\-_`~()'"?\[\]|\\+]/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 

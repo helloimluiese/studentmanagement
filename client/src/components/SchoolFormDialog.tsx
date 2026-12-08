@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { api } from "@shared/routes";
 import { type SchoolRegistry as SchoolRecord } from "@shared/schema";
 import { hasCoordinates } from "@shared/schoolRegistry";
-import { detectLocationMismatch, isAmbiguousSchoolName, buildSmartGeocodeQuery, type MismatchResult } from "@shared/locationIntelligence";
+import { detectLocationMismatch, type MismatchResult } from "@shared/locationIntelligence";
 import {
   Dialog,
   DialogContent,
@@ -35,6 +35,7 @@ import { GoogleMap, Marker, useJsApiLoader } from "@react-google-maps/api";
 
 import { GOOGLE_MAPS_LIBRARIES, GOOGLE_MAPS_VERSION } from "@/lib/googleMapsConfig";
 import { inferSchoolType } from "@/lib/utils";
+import { requestGeocodeSchoolOrThrow } from "@/lib/geocodeSchoolApi";
 
 const INSTITUTION_TYPES = [
   "Unknown",
@@ -213,134 +214,33 @@ export function SchoolFormDialog({
   }, [form]);
 
   const geolocateCurrentSchool = async () => {
-    const name = form.getValues("schoolName")?.trim();
-    const municipality = form.getValues("municipality")?.trim() || undefined;
-
-    if (!name || name.length < 2) {
-      toast({
-        title: "School name required",
-        description: "Enter or select a school name before locating.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    if (!window.google || !window.google.maps) {
-      toast({ title: "Maps not ready", description: "Google Maps not loaded yet.", variant: "destructive" });
-      return;
-    }
-
+    const name = form.getValues("schoolName").trim();
+    const municipality = form.getValues("municipality");
+    const province = form.getValues("province");
     setIsGeocoding(true);
     try {
-      const geocoder = new window.google.maps.Geocoder();
-      const currentMunicipality = form.getValues("municipality")?.trim();
-      
-      const primaryQuery = `${name}, Philippines`;
-      let fallbackQuery = primaryQuery;
-      if (currentMunicipality) {
-         fallbackQuery = `${name}, ${currentMunicipality}, Philippines`;
+      const result = await requestGeocodeSchoolOrThrow({ schoolName: name, municipality, province });
+      if (initialData?.id && result.schoolId && result.schoolId !== initialData.id) {
+        throw new Error("The pin belongs to another school in the directory. Verify the campus before saving.");
       }
-
-      let response;
-      let res;
-
-      const isGeneric = (result: google.maps.GeocoderResult) => {
-        return result.types.includes("administrative_area_level_1") || 
-               result.types.includes("administrative_area_level_2") || 
-               result.types.includes("country") ||
-               result.types.includes("locality");
-      };
-
-      let primaryRes: any = null;
-
-      try {
-        response = await geocoder.geocode({ address: primaryQuery, region: "ph" });
-        if (response.results && response.results.length > 0) {
-           res = response.results[0];
-           primaryRes = res;
-           if (isGeneric(res) && fallbackQuery !== primaryQuery) {
-              res = null; 
-           }
-        }
-      } catch (err) {}
-
-      if (!res && fallbackQuery !== primaryQuery) {
-         try {
-           const fallbackResponse = await geocoder.geocode({ address: fallbackQuery, region: "ph" });
-           if (fallbackResponse.results && fallbackResponse.results.length > 0) {
-              const fallbackRes = fallbackResponse.results[0];
-              if (!isGeneric(fallbackRes) || !primaryRes) {
-                 res = fallbackRes;
-              } else {
-                 res = primaryRes;
-              }
-           }
-         } catch (err) {
-           res = primaryRes;
-         }
-      }
-
-      if (!res && primaryRes) {
-         res = primaryRes;
-      }
-
-      if (!res) throw new Error("No results found on Google Maps.");
-      const lat = res.geometry.location.lat();
-      const lng = res.geometry.location.lng();
-      
-      // Extract municipality and province from address components
-      let detectedMunicipality = "";
-      let detectedProvince = "";
-      for (const comp of res.address_components) {
-        if (comp.types.includes("locality")) {
-          detectedMunicipality = comp.long_name;
-        }
-        if (comp.types.includes("administrative_area_level_2")) {
-          detectedProvince = comp.long_name;
-        }
-        if (!detectedProvince && comp.types.includes("administrative_area_level_1")) {
-          detectedProvince = comp.long_name;
-        }
-      }
-
-      form.setValue("latitude", lat, { shouldDirty: true, shouldValidate: true });
-      form.setValue("longitude", lng, { shouldDirty: true, shouldValidate: true });
-      form.setValue("isActive", true, { shouldDirty: true });
-      form.setValue("source", "Google Geocoding Manual Assist", { shouldDirty: true });
-      if (detectedMunicipality) {
-        form.setValue("municipality", detectedMunicipality, { shouldDirty: true });
-      }
-      if (detectedProvince) {
-        form.setValue("province", detectedProvince, { shouldDirty: true });
-      }
-
-      // Auto-detect institution type from school name
+      const { latitude, longitude } = result;
+      form.setValue("latitude", latitude, { shouldDirty: true, shouldValidate: true });
+      form.setValue("longitude", longitude, { shouldDirty: true, shouldValidate: true });
+      if (!result.reused) form.setValue("source", result.source, { shouldDirty: true });
+      if (!municipality && result.municipality) form.setValue("municipality", result.municipality, { shouldDirty: true });
+      if (!province && result.province) form.setValue("province", result.province, { shouldDirty: true });
       const currentType = form.getValues("institutionType");
       if (!currentType || currentType === "Unknown" || currentType === "Feeder Institution") {
         const detected = inferSchoolType(name);
-        if (detected) {
-          form.setValue("institutionType", detected, { shouldDirty: true });
-        }
+        if (detected) form.setValue("institutionType", detected, { shouldDirty: true });
       }
-
-      const pos = { lat, lng };
-      setMarkerPos(pos);
-      setMapCenter(pos);
-      setGeocodePreview(res.formatted_address);
+      const position = { lat: latitude, lng: longitude };
+      setMarkerPos(position);
+      setMapCenter(position);
+      setGeocodePreview(result.displayName);
       selectionConfirmedRef.current = true;
-
-      // ── Location Mismatch Detection ──────────────────────────────────
-      const mismatchCheck = detectLocationMismatch(
-        name,
-        detectedProvince || "",
-        detectedMunicipality || "",
-        studentOrigin,
-      );
-      if (mismatchCheck.hasMismatch || mismatchCheck.isAmbiguous) {
-        setMismatchWarning(mismatchCheck);
-      } else {
-        setMismatchWarning(null);
-      }
+      const mismatch = detectLocationMismatch(name, result.province || province || "", result.municipality || municipality || "", studentOrigin);
+      setMismatchWarning(mismatch.hasMismatch || mismatch.isAmbiguous ? mismatch : null);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to geolocate school.";
       toast({ title: "Geolocation failed", description: message, variant: "destructive" });
@@ -543,10 +443,10 @@ export function SchoolFormDialog({
                   <div>
                     <p className="flex items-center gap-2 text-sm font-semibold text-primary">
                       <Sparkles className="h-4 w-4" />
-                      Auto-Locate via Google Maps
+                      Find school pin
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Or click directly on the map / drag the pin to set manually.
+                      Review the suggested pin, then save the school. You can also enter coordinates manually.
                     </p>
                     {geocodePreview && (
                       <p className="mt-2 text-xs font-medium text-slate-700">

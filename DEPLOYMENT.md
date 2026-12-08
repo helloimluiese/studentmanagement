@@ -2,6 +2,8 @@
 
 This guide covers running **Studentmapping GIS** locally on MySQL 8.4+/9.x and shipping it cleanly to a staging or production host with zero downtime.
 
+Use the [system core checklist](SYSTEM_CORE_CHECKLIST.md) to verify data, permissions, and performance before releasing changes.
+
 ---
 
 ## 1. Local Development (MySQL Latest)
@@ -93,3 +95,12 @@ For **500–2,000 active users** (students, non-student portal referrers, and ad
 - **Never commit PII or secrets:** `.env*` (except `*.example`), `server/uploads/`, `*.xlsx`, and SQL dumps are excluded in `.gitignore`.
 - **Two-step destructive migrations:** If a column must be removed, deploy code that stops reading/writing it first, then drop the column in a subsequent migration after verifying backups.
 - **CI Gate:** Every pull request and push to `main` automatically runs TypeScript checking, production build verification, and the Pillar 1 security test suite via `.github/workflows/ci.yml`.
+
+### Entity resolution migration
+
+1. Take a consistent MySQL backup using the existing backup procedure. Test the migrations on a restored copy, then apply any outstanding migrations to the release database in order: [entity resolution](migrations-mysql/001_entity_resolution.sql), [student confirmations](migrations-mysql/002_gis_student_confirmations.sql), and [Staff page access](migrations-mysql/003_staff_page_access.sql). Use the MySQL client's `SOURCE` command or the deployment migration runner and record the versions in the deployment log.
+2. Start the release after the migration completes. Startup links PSGC metadata to unambiguous master records and preserves each existing master ID and coordinate. Review the startup logs before promoting traffic.
+3. Run `npx tsx scripts/report_entity_resolution.ts` against the migrated database to recalculate counts and verify reconciliation. The command reads the existing rows and prints aggregate metrics. Use the admin **Resolution review** tab for grouped cases, approved aliases and individual corrections. The next read uses the new approval or assignment.
+4. To roll back the application, restore the previous application version and leave the schema additions in place. Keep the release backup and an export of any approvals or assignments made since deployment. Restore a pre-migration backup to a separate database if an exact schema rollback is required.
+
+The map counts one row for each usable student number and keeps rows with missing identifiers distinct. The dashboard retains the existing sheet status scope. The school and barangay cohorts are evaluated independently. Barangay counts cover scholarship records and keep a resolved entity's tally when its master coordinates are missing.

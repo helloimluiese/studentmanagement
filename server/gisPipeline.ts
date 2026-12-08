@@ -4,7 +4,6 @@ import { isSchoolDirectoryEntry, loadSchoolMatcher } from "./geocodeLookup";
 import { storage } from "./storage";
 import {
   imports,
-  barangayRegistry,
   mappingLogs,
   schoolAliases,
   schoolRegistry,
@@ -18,10 +17,13 @@ import {
   isEligibleForGisMapping,
 } from "@shared/gisClassification";
 import { getSchoolStatus, hasCoordinates, normalizeSchoolName, type SchoolStatus } from "@shared/schoolRegistry";
-import { GEO_BOUNDS, isStudentActive, ACTIVE_ENROLLMENT_STATUSES } from "@shared/constants";
+import { reconcileStudents } from "@shared/studentIdentity";
+import { isStudentActive } from "@shared/constants";
 import { normalizeStudentProgramValue } from "@shared/programRecognition";
-import { isBarangayScholar, resolveScholarBarangay } from "@shared/scholarBarangayResolver";
-import { resolveAndRegisterFromCair } from "./cairCatalog";
+import { isBarangayScholar } from "@shared/scholarBarangayResolver";
+import { buildCanonicalMapData, getResolutionDiagnostics, resolveProcessedStudents } from "./gisResolution";
+import { writeProcessedStudent } from "./processedStudentWriter";
+import { schoolAliasFields } from "./schoolAliasRegistry";
 import { and, desc, eq, isNull, like, ne, inArray, or } from "drizzle-orm";
 import { type InsertSchoolRegistry } from '@shared/schema';
 
@@ -32,6 +34,11 @@ export interface StudentSyncRecord {
   strand?: string | null;
   lastSchoolName: string;
   schoolRegistryId?: number;
+  schoolId?: string | null;
+  schoolMunicipality?: string | null;
+  schoolProvince?: string | null;
+  region?: string | null;
+  barangayCode?: string | null;
   lastSchoolType?: string | null;
   studentType?: string | null;
   municipality?: string | null;
@@ -105,12 +112,8 @@ function parseEnrollmentDate(value?: string | null) {
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
-export function isStudentActiveForGis(status?: string | null) {
-  return isStudentActive(status);
-}
-
 export async function recomputeSchoolStudentCounts() {
-  // No-op
+  return getResolutionDiagnostics(0);
 }
 
 async function logMapping(
@@ -140,28 +143,20 @@ export async function syncStudents(
   let skipped = 0;
   let failed = 0;
   let needsReview = 0;
-  let schoolsCreated = 0;
-  const cairBatchCache = new Map<string, SchoolRegistry | null>();
-  const [schoolMatcher, barangays] = await Promise.all([
-    loadSchoolMatcher(),
-    getDb().select().from(barangayRegistry),
-  ]);
+  const schoolsCreated = 0;
+  const schoolMatcher = await loadSchoolMatcher();
 
   for (const record of records) {
     try {
-      if (!isEligibleForGisMapping(record.studentType)) {
+      const schoolEligible = isEligibleForGisMapping(record.studentType);
+      if (!schoolEligible && !isBarangayScholar(record.iskolarNiKap)) {
         skipped += 1;
         continue;
       }
 
-      const lastSchoolName = record.lastSchoolName?.trim();
-      if (!lastSchoolName) {
-        skipped += 1;
-        continue;
-      }
-
-      const municipality = record.municipality?.trim() || "Laguna";
-      const province = record.province?.trim() || "Laguna";
+      const lastSchoolName = record.lastSchoolName || "";
+      const municipality = record.municipality ?? null;
+      const province = record.province ?? null;
       const enrollmentStatus = normalizeEnrollmentStatus(record.enrollmentStatus);
       const enrollmentDate = parseEnrollmentDate(record.enrollmentDate);
       const lastSchoolType =
@@ -171,11 +166,15 @@ export async function syncStudents(
 
       const admissionType = classifyAdmissionFromSchoolType(lastSchoolType);
 
-      const [rawResult] = await getDb()
-        .insert(studentsRaw)
-        .values({
+      const match = schoolEligible ? schoolMatcher.match(lastSchoolName, record) : null;
+      const school = match?.school;
+      const mappingStatus = school && hasCoordinates(school) ? "verified" : "needs_review";
+      const studentNumber = record.studentNumber.trim();
+
+      await getDb().transaction(async tx => {
+        const [rawResult] = await tx.insert(studentsRaw).values({
           importId: importRow.id,
-          studentNumber: record.studentNumber.trim(),
+          studentNumber,
           fullName: record.fullName.trim(),
           course: record.course?.trim() || null,
           strand: record.strand?.trim() || null,
@@ -187,90 +186,53 @@ export async function syncStudents(
           yearLevel: record.yearLevel?.trim() || null,
           contactNumber: record.contactNumber?.trim() || null,
           schedule: record.schedule?.trim() || null,
-          iskolarNiKap: record.iskolarNiKap?.trim() || null,
-          barangay: record.barangay?.trim() || null,
+          iskolarNiKap: record.iskolarNiKap ?? null,
+          barangay: record.barangay ?? null,
           requirements: record.requirements?.trim() || null,
           rawPayload: record.rawPayload ? JSON.stringify(record.rawPayload) : null,
         });
-      const raw = await getDb().select().from(studentsRaw).where(eq(studentsRaw.id, rawResult.insertId)).limit(1).then(r => r[0]);
-
-      const selectedSchool = record.schoolRegistryId
-        ? await storage.getSchoolRegistry(record.schoolRegistryId)
-        : undefined;
-      let school = selectedSchool && selectedSchool.isActive && isSchoolDirectoryEntry(selectedSchool)
-        ? selectedSchool
-        : schoolMatcher.match(lastSchoolName).school;
-
-      if (!school) {
-        const cacheKey = `${lastSchoolName.toLowerCase()}|${municipality.toLowerCase()}|${(record.address || "").toLowerCase()}`;
-        if (cairBatchCache.has(cacheKey)) {
-          school = cairBatchCache.get(cacheKey) ?? null;
-        } else {
-          const fromCair = await resolveAndRegisterFromCair(lastSchoolName, {
-            address: record.address,
-            municipality: record.municipality,
-            province: record.province,
-            studentType: record.studentType || record.strand,
-          });
-          if (fromCair) schoolsCreated += 1;
-          cairBatchCache.set(cacheKey, fromCair);
-          school = fromCair;
-        }
-      }
-      const mappingStatus = school && hasCoordinates(school) ? "verified" : "needs_review";
-      const scholarLocation = isBarangayScholar(record.iskolarNiKap)
-        ? resolveScholarBarangay(record, barangays)
-        : null;
-
-      const studentNumber = record.studentNumber.trim();
-      const [existingStudent] = await getDb()
-        .select()
-        .from(studentsProcessed)
-        .where(eq(studentsProcessed.studentNumber, studentNumber))
-        .limit(1);
-
-      const processedValues = {
-        rawId: raw.id,
-        studentNumber,
-        fullName: record.fullName.trim(),
-        course: normalizeStudentProgramValue(record.course),
-        strand: record.strand?.trim() || null,
-        admissionType,
-        lastSchoolName,
-        lastSchoolType,
-        schoolRegistryId: school?.id ?? null,
-        municipality: scholarLocation?.municipality ?? municipality,
-        province: scholarLocation?.province ?? province,
-        yearLevel: record.yearLevel?.trim() || null,
-        contactNumber: record.contactNumber?.trim() || null,
-        schedule: record.schedule?.trim() || null,
-        iskolarNiKap: record.iskolarNiKap?.trim() || null,
-        barangay: scholarLocation?.barangayName ?? (record.barangay?.trim() || null),
-        requirements: record.requirements?.trim() || null,
-        enrollmentStatus: existingStudent?.enrollmentStatus === "Dropped" ? "Dropped" : enrollmentStatus,
-        enrollmentDate,
-        importedSource: normalizeImportedSource(source),
-        archivedAt: existingStudent?.enrollmentStatus === "Dropped" ? null : enrollmentStatus === "Archived" ? new Date() : null,
-        mappingStatus,
-        syncedAt: raw.syncedAt,
-      };
-
-      if (existingStudent) {
-        await getDb()
-          .update(studentsProcessed)
-          .set({ ...processedValues, processedAt: new Date() })
-          .where(eq(studentsProcessed.id, existingStudent.id));
-      } else {
-        await getDb().insert(studentsProcessed).values(processedValues);
-      }
+        await writeProcessedStudent(tx, {
+          rawId: rawResult.insertId,
+          studentNumber,
+          fullName: record.fullName.trim(),
+          course: normalizeStudentProgramValue(record.course),
+          strand: record.strand?.trim() || null,
+          admissionType,
+          lastSchoolName,
+          previousSchool: null,
+          lastSchoolType,
+          schoolRegistryId: school?.id ?? null,
+          schoolResolutionMethod: schoolEligible ? match?.matchType ?? null : "ineligible",
+          reportedSchoolId: record.schoolId ?? null,
+          schoolMunicipality: record.schoolMunicipality ?? null,
+          schoolProvince: record.schoolProvince ?? null,
+          municipality,
+          province,
+          residenceAddress: record.address ?? null,
+          residenceRegion: record.region ?? null,
+          reportedBarangayCode: record.barangayCode ?? null,
+          yearLevel: record.yearLevel?.trim() || null,
+          contactNumber: record.contactNumber?.trim() || null,
+          schedule: record.schedule?.trim() || null,
+          iskolarNiKap: record.iskolarNiKap ?? null,
+          barangay: record.barangay ?? null,
+          requirements: record.requirements?.trim() || null,
+          enrollmentStatus,
+          enrollmentDate,
+          importedSource: normalizeImportedSource(source),
+          archivedAt: enrollmentStatus === "Archived" ? new Date() : null,
+          mappingStatus,
+          syncedAt: new Date(),
+        });
+      });
 
       processed += 1;
-      if (mappingStatus === "needs_review") needsReview += 1;
+      if (schoolEligible && mappingStatus === "needs_review") needsReview += 1;
     } catch (err) {
       failed += 1;
       await logMapping(
         "sync_error",
-        err instanceof Error ? err.message : "Unknown sync error",
+        "Student input could not be written",
         { importId: importRow.id },
       );
     }
@@ -302,10 +264,11 @@ export async function syncStudents(
 }
 
 export async function getProcessedStudents() {
-  return getDb()
+  const rows = await getDb()
     .select()
     .from(studentsProcessed)
     .orderBy(desc(studentsProcessed.syncedAt));
+  return resolveProcessedStudents(rows);
 }
 
 export async function updateProcessedStudent(
@@ -527,7 +490,7 @@ export async function verifySchoolMapping(input: VerifyMappingInput) {
     const aliasNorm = normalizeSchoolName(input.createAlias);
     if (aliasNorm) {
       try {
-        await getDb().insert(schoolAliases).values({ aliasName: input.createAlias.trim(), normalizedAlias: aliasNorm, schoolRegistryId: updated.id });
+        await getDb().insert(schoolAliases).values(schoolAliasFields(input.createAlias.trim(), updated, "School verification"));
       } catch {
         // alias already exists
       }
@@ -553,8 +516,9 @@ export async function getMappingLogs(limit = 100) {
 }
 
 export async function getGisOverviewStats() {
-  const processed = await getDb().select().from(studentsProcessed);
-  const activeProcessed = processed.filter((s) => isStudentActiveForGis(s.enrollmentStatus));
+  const processed = await getDb().select({ id: studentsProcessed.id, studentNumber: studentsProcessed.studentNumber, admissionType: studentsProcessed.admissionType, enrollmentStatus: studentsProcessed.enrollmentStatus }).from(studentsProcessed);
+  const { rows } = reconcileStudents(processed);
+  const activeProcessed = rows.filter(student => isStudentActive(student.enrollmentStatus));
   const freshmen = activeProcessed.filter((s) => s.admissionType === "Freshman").length;
   const transferees = activeProcessed.filter((s) => s.admissionType === "Transferee").length;
   const allSchools = await storage.listSchoolRegistry();
@@ -568,47 +532,9 @@ export async function getGisOverviewStats() {
   };
 }
 
-export async function getGisMapData(scholarshipsFilter?: string[], programsFilter?: string[]) {
-  const db = await getDb();
-  
-  const allSchools = await db.select().from(schoolRegistry).where(eq(schoolRegistry.isActive, true));
-  const students = await db.select().from(studentsProcessed).where(
-    inArray(studentsProcessed.enrollmentStatus, [...ACTIVE_ENROLLMENT_STATUSES])
-  );
-
-  const schoolsMap = new Map(allSchools.map(s => [s.id, {
-    schoolRegistryId: s.id,
-    schoolName: s.schoolName,
-    municipality: s.municipality,
-    province: s.province,
-    latitude: s.latitude,
-    longitude: s.longitude,
-    totalStudents: 0,
-    scholarships: {} as Record<string, number>,
-    programs: {} as Record<string, number>
-  }]));
-
-  for (const student of students) {
-    if (!student.schoolRegistryId) continue;
-    const schoolAgg = schoolsMap.get(student.schoolRegistryId);
-    if (!schoolAgg) continue;
-
-    const scholarship = (student.iskolarNiKap || "None").trim();
-    const rawProgram = (student.course || "Unknown").trim();
-    const programInfo = normalizeStudentProgramValue(rawProgram);
-    const program = programInfo ? programInfo : rawProgram;
-
-    if (scholarshipsFilter && scholarshipsFilter.length > 0) {
-      if (!scholarshipsFilter.includes(scholarship)) continue;
-    }
-    if (programsFilter && programsFilter.length > 0) {
-      if (!programsFilter.includes(program)) continue;
-    }
-
-    schoolAgg.totalStudents++;
-    schoolAgg.scholarships[scholarship] = (schoolAgg.scholarships[scholarship] || 0) + 1;
-    schoolAgg.programs[program] = (schoolAgg.programs[program] || 0) + 1;
-  }
-
-  return Array.from(schoolsMap.values()).filter(s => s.totalStudents > 0);
+export async function getGisMapData(scholarships?: string[], programs?: string[]) {
+  const markers = await buildCanonicalMapData("school", scholarships, programs);
+  return markers.map(({ canonicalId, name, ...marker }) => ({
+    ...marker, schoolRegistryId: canonicalId, schoolName: name,
+  }));
 }

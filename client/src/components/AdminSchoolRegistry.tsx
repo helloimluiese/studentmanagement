@@ -39,7 +39,7 @@ interface AdminSchoolRegistryProps {
   onAdd: () => void;
   onDelete: (school: School) => void;
   onEdit: (school: School) => void;
-  onGeolocate: (school: School) => void;
+  onGeolocate: (school: School) => Promise<boolean>;
   onRemoveDuplicate: (school: School) => void;
   onSearchChange: (value: string) => void;
   onBulkMergeOpen?: () => void;
@@ -67,6 +67,7 @@ export function AdminSchoolRegistry({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [pendingPinId, setPendingPinId] = useState<number | null>(null);
   
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [schoolsToReview, setSchoolsToReview] = useState<School[]>([]);
@@ -146,7 +147,11 @@ export function AdminSchoolRegistry({
 
   const handleBulkGeolocate = () => {
     if (selectedIds.size === 0) return;
-    const selected = filteredSchools.filter(s => selectedIds.has(s.id));
+    const selected = filteredSchools.filter(s => selectedIds.has(s.id) && !hasCoordinates(s));
+    if (selected.length === 0) {
+      toast({ title: "No schools with missing pins selected" });
+      return;
+    }
     setSchoolsToReview(selected);
     setIsReviewModalOpen(true);
   };
@@ -574,9 +579,14 @@ export function AdminSchoolRegistry({
                         <Button variant="ghost" size="icon" className={cn(actionBtn, "text-muted-foreground hover:text-foreground hover:bg-muted/60")} onClick={() => onEdit(school)} title="Edit school">
                           <Edit className={actionIcon} />
                         </Button>
-                        <Button variant="ghost" size="icon" className={cn(actionBtn, "text-muted-foreground hover:text-foreground hover:bg-muted/60")} onClick={() => onGeolocate(school)} title="Re-geolocate school">
-                          <RefreshCw className={actionIcon} />
-                        </Button>
+                        {!hasCoordinates(school) && <Button variant="ghost" size="icon" className={cn(actionBtn, "text-muted-foreground hover:text-foreground hover:bg-muted/60")}
+                          disabled={pendingPinId !== null}
+                          onClick={() => {
+                            setPendingPinId(school.id);
+                            void onGeolocate(school).finally(() => setPendingPinId(null));
+                          }} title="Find school pin" aria-label={`Find pin for ${school.schoolName}`}>
+                          <RefreshCw className={cn(actionIcon, pendingPinId === school.id && "animate-spin")} />
+                        </Button>}
                         {duplicateIds.has(school.id) && (
                           <Button variant="ghost" size="icon" className={cn(actionBtn, "text-amber-500 hover:text-amber-400 hover:bg-amber-500/10")} onClick={() => onRemoveDuplicate(school)} title="Remove duplicate">
                             <Trash2 className={actionIcon} />

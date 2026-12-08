@@ -23,9 +23,11 @@ import {
   insertPublicReferralSchema,
   users,
   barangayRegistry,
+  barangayAliases,
+  gisStudentConfirmations,
 } from "@shared/schema";
-import { eq, and, avg, count, desc, inArray, not, isNull, ne, or } from "drizzle-orm";
-import { isAdmin, isStaffOrAdmin, hashPassword, comparePasswords } from "./auth";
+import { eq, and, avg, count, desc, inArray, not, notExists, isNull, ne, or } from "drizzle-orm";
+import { isAdmin, isStaffOrAdmin, hashPassword, comparePasswords, requireStaffPage } from "./auth";
 import { authLimiter, uploadLimiter, writeLimiter, publicApiLimiter } from "./security";
 import { logAuditEvent } from "./auditLogger";
 import { enterpriseCache } from "./cache";
@@ -53,15 +55,30 @@ import {
 } from "./gisPipeline";
 import {
   geocodeSchoolPreview,
-  geocodeBarangay,
+  geocodeRegisteredSchool,
   isSchoolDirectoryEntry,
   lookupSchoolInRegistry,
 } from "./geocodeLookup";
+import { applyReviewedPin, RegistryPinError, saveBarangayPin, saveSchoolPin, suggestRegistryPin } from "./registryGeocode";
 import multer from "multer";
 import { syncExcelToJSON } from "./syncMasterDirectory";
 import { startImportSession, getImportProgress, processBatch } from "./importPipeline";
 import { seedPrograms } from "./seed";
 import { setDynamicCatalog } from "@shared/programIntelligence";
+import { createHash, randomUUID } from "node:crypto";
+import { buildCanonicalMapData, getResolutionDiagnostics, getResolutionRecord } from "./gisResolution";
+import { writeProcessedStudent } from "./processedStudentWriter";
+import { normalizeGeography } from "@shared/entityResolution";
+import { loadVerifiedSchoolAliases, schoolAliasFields } from "./schoolAliasRegistry";
+import { RegistryAliasError, verifyRegistryAlias } from "./locationAliases";
+import { staffPages, canAccessStaffPage } from "@shared/staffAccess";
+import { isBarangayScholar } from "@shared/scholarBarangayResolver";
+import { reconcileStudents } from "@shared/studentIdentity";
+
+const learnedAliasSchema = z.object({
+  aliasName: z.string().trim().min(1).max(255),
+  evidence: z.string().trim().min(1).max(100),
+});
 
 async function refreshCatalog() {
   enterpriseCache.invalidate("departments:");
@@ -127,17 +144,21 @@ function parsePositiveIntId(raw: string | string[] | undefined): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+const staffPageSettings = z.array(z.enum([staffPages[0], ...staffPages.slice(1)])).max(staffPages.length)
+  .transform(pages => [...new Set(pages)]).nullable().optional();
 const createUserBodySchema = z.object({
   username: z.string().trim().min(3, "Username must be at least 3 characters").max(64).regex(/^[a-zA-Z0-9._-]+$/, "Username may only contain letters, numbers, dots, underscores, and hyphens"),
   password: z.string().min(8, "Password must be at least 8 characters").max(256),
   role: z.enum(["admin", "staff", "user"]).default("staff"),
   isActive: z.boolean().optional().default(true),
+  staffPages: staffPageSettings,
 });
 
 const updateUserBodySchema = z.object({
   password: z.string().min(8, "Password must be at least 8 characters").max(256).optional(),
   role: z.enum(["admin", "staff", "user"]).optional(),
   isActive: z.boolean().optional(),
+  staffPages: staffPageSettings,
 });
 
 const barangayCreateSchema = z.object({
@@ -187,9 +208,9 @@ export async function registerRoutes(
   await refreshCatalog();
 
   // Register real background job workers (Pillar 4)
-  enterpriseQueue.registerHandler<{ records: any[] }>("IMPORT_STUDENTS", async (payload, updateProgress) => {
+  enterpriseQueue.registerHandler<{ records: any[]; batchId: string }>("IMPORT_STUDENTS", async (payload, updateProgress) => {
     updateProgress(10);
-    await processBatch(payload.records);
+    await processBatch(payload.records, payload.batchId);
     enterpriseCache.invalidate("gis:");
     updateProgress(100);
     return { recordCount: payload.records.length };
@@ -219,8 +240,9 @@ export async function registerRoutes(
   });
 
   // Admin routes
+  const accountFields = { id: users.id, username: users.username, role: users.role, isActive: users.isActive, createdAt: users.createdAt, staffPages: users.staffPages };
   app.get("/api/users", isAdmin, async (req, res) => {
-    const allUsers = await getDb().select({ id: users.id, username: users.username, role: users.role, isActive: users.isActive, createdAt: users.createdAt }).from(users).orderBy(desc(users.createdAt));
+    const allUsers = await getDb().select(accountFields).from(users).orderBy(desc(users.createdAt));
     res.json(allUsers);
   });
 
@@ -235,8 +257,9 @@ export async function registerRoutes(
       const existing = await db.select().from(users).where(eq(users.username, username)).limit(1);
       if (existing.length > 0) return res.status(400).json({ message: "Username already exists" });
       const hashedPassword = await hashPassword(password);
-      const [insertResult] = await db.insert(users).values({ username, password: hashedPassword, role, isActive });
-      const user = await db.select({ id: users.id, username: users.username, role: users.role, isActive: users.isActive }).from(users).where(eq(users.id, insertResult.insertId)).limit(1).then(r => r[0]);
+      const [insertResult] = await db.insert(users).values({ username, password: hashedPassword, role, isActive,
+        staffPages: role === "staff" ? parsed.data.staffPages ?? null : null });
+      const user = await db.select(accountFields).from(users).where(eq(users.id, insertResult.insertId)).limit(1).then(r => r[0]);
       await logAuditEvent({ action: "CREATE", targetResource: `user:${username}`, details: `Created ${role} account` }, req);
       res.status(201).json(user);
     } catch (err) {
@@ -260,12 +283,14 @@ export async function registerRoutes(
       if (password) updates.password = await hashPassword(password);
       if (role) updates.role = role;
       if (isActive !== undefined) updates.isActive = isActive;
+      if (parsed.data.staffPages !== undefined) updates.staffPages = !role || role === "staff" ? parsed.data.staffPages : null;
+      else if (role && role !== "staff") updates.staffPages = null;
       if (Object.keys(updates).length === 0) {
         return res.status(400).json({ message: "No valid fields provided for update" });
       }
 
       await getDb().update(users).set(updates).where(eq(users.id, userId));
-      const user = await getDb().select({ id: users.id, username: users.username, role: users.role, isActive: users.isActive }).from(users).where(eq(users.id, userId)).limit(1).then(r => r[0]);
+      const user = await getDb().select(accountFields).from(users).where(eq(users.id, userId)).limit(1).then(r => r[0]);
       if (!user) return res.status(404).json({ message: "User not found" });
       await logAuditEvent({ action: "UPDATE", targetResource: `user:${userId}`, details: `Updated account fields: ${Object.keys(updates).join(", ")}` }, req);
       res.json(user);
@@ -294,8 +319,7 @@ export async function registerRoutes(
       const results = await searchSchools(q);
       return res.json(results);
     }
-    const schoolsList = await enterpriseCache.getOrSet("schools:all", 120, async () =>
-      (await storage.listSchoolRegistry()).filter(isSchoolDirectoryEntry));
+    const schoolsList = (await storage.listSchoolRegistry()).filter(isSchoolDirectoryEntry);
     res.json(schoolsList);
   });
 
@@ -396,22 +420,6 @@ export async function registerRoutes(
     try {
       const input = api.schoolRegistry.create.input.parse(req.body);
       const school = await storage.createSchoolRegistry(input);
-      // Auto-link any unmapped processed students whose school name matches the newly added school
-      if (school?.id && school.schoolName) {
-        const db = getDb();
-        await db.update(studentsProcessed).set({
-          schoolRegistryId: school.id,
-          mappingStatus: hasCoordinates(school) ? "mapped" : "needs_review",
-        }).where(
-          and(
-            isNull(studentsProcessed.schoolRegistryId),
-            or(
-              eq(studentsProcessed.lastSchoolName, school.schoolName),
-              eq(studentsProcessed.previousSchool, school.schoolName),
-            ),
-          ),
-        );
-      }
       enterpriseCache.invalidate("schools:");
       enterpriseCache.invalidate("gis:");
       res.status(201).json(school);
@@ -452,6 +460,18 @@ export async function registerRoutes(
     res.status(204).send();
   });
 
+  app.post("/api/schoolRegistry/:id/geocode", isAdmin, writeLimiter, async (req, res, next) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid location ID." });
+    try {
+      const result = await saveSchoolPin(id);
+      res.json(result.record);
+    } catch (error) {
+      if (error instanceof RegistryPinError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
+
   app.post(api.schoolRegistry.merge.path, isAdmin, writeLimiter, async (req, res) => {
     try {
       const duplicateId = parsePositiveIntId(req.params.id);
@@ -470,13 +490,205 @@ export async function registerRoutes(
   // Barangay Registry Routes
   app.get("/api/barangay-registry", async (req, res) => {
     try {
-      const list = await enterpriseCache.getOrSet("barangays:all", 300, async () => {
-        const db = getDb();
-        return db.select().from(barangayRegistry);
-      });
+      const list = await getDb().select().from(barangayRegistry);
       res.json(list);
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch barangay registry" });
+    }
+  });
+
+  app.get("/api/admin/gis/resolution", (req, res, next) => {
+    if (req.user?.role === "staff" && req.query.view === "summary") return requireStaffPage("dashboard")(req, res, next);
+    return isAdmin(req, res, next);
+  }, async (req, res, next) => {
+    try {
+      const limit = z.coerce.number().int().min(1).max(200).catch(50).parse(req.query.limit);
+      const offset = z.coerce.number().int().min(0).catch(0).parse(req.query.offset);
+      const dimension = z.enum(["school", "barangay"]).safeParse(req.query.dimension);
+      const issue = z.enum(["match", "pin", "confirmation"]).safeParse(req.query.issue);
+      const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 120) : "";
+      const byStudent = req.query.view === "records";
+      const summaryOnly = req.query.view === "summary";
+      res.json(await getResolutionDiagnostics(summaryOnly ? 0 : limit, offset, dimension.success ? dimension.data : undefined, {
+        issue: issue.success ? issue.data : undefined, search, byStudent, operational: byStudent || summaryOnly,
+      }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/admin/gis/pin-suggestions/:dimension/:id", isAdmin, writeLimiter, async (req, res, next) => {
+    const dimension = z.enum(["school", "barangay"]).safeParse(req.params.dimension);
+    const id = parsePositiveIntId(req.params.id);
+    if (!dimension.success || !id) return res.status(400).json({ message: "Invalid registry location." });
+    try {
+      res.json(await suggestRegistryPin(dimension.data, id));
+    } catch (error) {
+      if (error instanceof RegistryPinError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
+
+  app.patch("/api/admin/gis/pin-suggestions/:dimension/:id", isAdmin, writeLimiter, async (req, res, next) => {
+    const dimension = z.enum(["school", "barangay"]).safeParse(req.params.dimension);
+    const id = parsePositiveIntId(req.params.id);
+    const pin = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).safeParse(req.body);
+    if (!dimension.success || !id || !pin.success || !hasCoordinates(pin.data)) {
+      return res.status(400).json({ message: "Enter valid latitude and longitude." });
+    }
+    try {
+      await applyReviewedPin(dimension.data, id, pin.data);
+      await logAuditEvent({ action: "UPDATE", targetResource: "gis_registry_pins", details: `${dimension.data} ${id}` }, req);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof RegistryPinError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
+
+  app.patch("/api/admin/gis/confirmations/:id", isAdmin, writeLimiter, async (req, res, next) => {
+    const id = parsePositiveIntId(req.params.id);
+    const input = z.object({ dimension: z.enum(["school", "barangay"]), pending: z.boolean() }).safeParse(req.body);
+    if (!id || !input.success) return res.status(400).json({ message: "Invalid confirmation status." });
+    const { dimension, pending } = input.data;
+    try {
+      const saved = await getDb().transaction(async tx => {
+        const [student] = await tx.select({ id: studentsProcessed.id }).from(studentsProcessed)
+          .where(eq(studentsProcessed.id, id)).for("update");
+        if (!student) return false;
+        if (pending) {
+          await tx.insert(gisStudentConfirmations).values({ studentId: id, dimension })
+            .onDuplicateKeyUpdate({ set: { dimension } });
+        } else {
+          await tx.delete(gisStudentConfirmations).where(and(eq(gisStudentConfirmations.studentId, id), eq(gisStudentConfirmations.dimension, dimension)));
+        }
+        return true;
+      });
+      if (!saved) return res.status(404).json({ message: "Student record unavailable." });
+      await logAuditEvent({ action: "UPDATE", targetResource: "gis_student_confirmations", details: `Record ${id}, ${dimension}, awaiting confirmation: ${pending}` }, req);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/admin/gis/resolution/:id", isAdmin, async (req, res, next) => {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid record ID." });
+    try {
+      const result = await getResolutionRecord(id);
+      if (!result) return res.status(404).json({ message: "Record unavailable." });
+      await logAuditEvent({ action: "READ_PII", targetResource: "gis_resolution", details: `Record ${id}` }, req);
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/admin/gis/barangay-aliases", isAdmin, writeLimiter, async (req, res, next) => {
+    const input = learnedAliasSchema.extend({ barangayRegistryId: z.number().int().positive() }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "A barangay, alias and evidence source are required." });
+    const { barangayRegistryId } = input.data;
+    try {
+      await getDb().transaction(tx => verifyRegistryAlias(tx, "barangay", barangayRegistryId, input.data));
+      enterpriseCache.invalidate("gis:");
+      await logAuditEvent({ action: "UPDATE", targetResource: "barangay_aliases", details: `Approved alias for barangay ${barangayRegistryId}` }, req);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof RegistryAliasError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
+
+  app.get("/api/admin/gis/aliases", isAdmin, async (_req, res, next) => {
+    try {
+      const db = getDb();
+      const [schools, barangays, verifiedSchools] = await Promise.all([
+        db.select({ id: schoolAliases.id, alias: schoolAliases.aliasName, evidence: schoolAliases.source,
+          status: schoolAliases.verificationStatus,
+          name: schoolRegistry.schoolName, municipality: schoolRegistry.municipality, province: schoolRegistry.province })
+          .from(schoolAliases).innerJoin(schoolRegistry, eq(schoolAliases.schoolRegistryId, schoolRegistry.id))
+          .where(and(eq(schoolRegistry.isActive, true), isNull(schoolRegistry.deletedAt))),
+        db.select({ id: barangayAliases.id, alias: barangayAliases.aliasName, evidence: barangayAliases.source,
+          status: barangayAliases.verificationStatus,
+          name: barangayRegistry.barangayName, municipality: barangayRegistry.municipality, province: barangayRegistry.province })
+          .from(barangayAliases).innerJoin(barangayRegistry, eq(barangayAliases.barangayRegistryId, barangayRegistry.id))
+          .where(eq(barangayRegistry.isActive, true)),
+        loadVerifiedSchoolAliases(),
+      ]);
+      const verifiedIds = new Set(verifiedSchools.map(alias => alias.id));
+      res.json({
+        schools: schools.map(alias => ({ ...alias, status: verifiedIds.has(alias.id) ? "verified" : alias.status })),
+        barangays,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/admin/gis/school-aliases", isAdmin, writeLimiter, async (req, res, next) => {
+    const input = learnedAliasSchema.extend({ schoolRegistryId: z.number().int().positive() }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "A school, alias and evidence source are required." });
+    const { schoolRegistryId } = input.data;
+    try {
+      await getDb().transaction(tx => verifyRegistryAlias(tx, "school", schoolRegistryId, input.data));
+      enterpriseCache.invalidate("gis:");
+      enterpriseCache.invalidate("schools:");
+      await logAuditEvent({ action: "UPDATE", targetResource: "school_aliases", details: `Approved alias for school ${schoolRegistryId}` }, req);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof RegistryAliasError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
+
+  app.patch("/api/admin/gis/assignments/:id", isAdmin, writeLimiter, async (req, res, next) => {
+    const id = parsePositiveIntId(req.params.id);
+    const input = z.object({
+      dimension: z.enum(["school", "barangay"]),
+      canonicalId: z.number().int().positive().nullable(),
+      alias: learnedAliasSchema.optional(),
+    }).safeParse(req.body);
+    if (!id || !input.success) return res.status(400).json({ message: "Invalid resolution assignment." });
+    const { dimension, canonicalId, alias } = input.data;
+    if (alias && canonicalId === null) return res.status(400).json({ message: "Choose a location before saving a spelling." });
+    try {
+      const saved = await getDb().transaction(async tx => {
+        const [student] = await tx.select({ id: studentsProcessed.id }).from(studentsProcessed).where(eq(studentsProcessed.id, id)).for("update");
+        if (!student) return false;
+        if (alias && canonicalId !== null) await verifyRegistryAlias(tx, dimension, canonicalId, alias);
+        if (dimension === "barangay") {
+          if (canonicalId !== null) {
+            const [barangay] = await tx.select({ id: barangayRegistry.id }).from(barangayRegistry)
+              .where(and(eq(barangayRegistry.id, canonicalId), eq(barangayRegistry.isActive, true)));
+            if (!barangay) return false;
+          }
+          await tx.update(studentsProcessed).set({ barangayOverrideId: canonicalId, processedAt: new Date() })
+            .where(eq(studentsProcessed.id, id));
+        } else {
+          const [school] = canonicalId === null ? [] : await tx.select().from(schoolRegistry)
+            .where(and(eq(schoolRegistry.id, canonicalId), eq(schoolRegistry.isActive, true)));
+          if (canonicalId !== null && (!school || !isSchoolDirectoryEntry(school))) return false;
+          await tx.update(studentsProcessed).set({
+            schoolRegistryId: canonicalId, mappingStatus: school && hasCoordinates(school) ? "verified" : "needs_review",
+            schoolResolutionMethod: canonicalId === null ? null : "override",
+            processedAt: new Date(),
+          }).where(eq(studentsProcessed.id, id));
+        }
+        if (canonicalId !== null) {
+          await tx.delete(gisStudentConfirmations).where(and(eq(gisStudentConfirmations.studentId, id), eq(gisStudentConfirmations.dimension, dimension)));
+        }
+        return true;
+      });
+      if (!saved) return res.status(404).json({ message: "The record or canonical entity is unavailable." });
+      enterpriseCache.invalidate("gis:");
+      if (alias && dimension === "school") enterpriseCache.invalidate("schools:");
+      await logAuditEvent({ action: "UPDATE", targetResource: "gis_assignments",
+        details: `Record ${id}, ${dimension}, entity ${canonicalId}${alias ? ", verified alias saved" : ""}` }, req);
+      res.json({ success: true });
+    } catch (error) {
+      if (error instanceof RegistryAliasError) return res.status(error.status).json({ message: error.message });
+      next(error);
     }
   });
 
@@ -490,30 +702,44 @@ export async function registerRoutes(
       const [result] = await db.insert(barangayRegistry).values(parsed.data);
       const [newBarangay] = await db.select().from(barangayRegistry).where(eq(barangayRegistry.id, (result as any).insertId));
       enterpriseCache.invalidate("barangays:");
+      enterpriseCache.invalidate("gis:");
       res.status(201).json(newBarangay);
     } catch (err) {
       res.status(500).json({ message: "Failed to create barangay" });
     }
   });
 
-  app.post("/api/barangay-registry/:id/geocode", isAdmin, writeLimiter, async (req, res) => {
+  app.post("/api/barangay-registry/:id/geocode", isAdmin, writeLimiter, async (req, res, next) => {
     const id = parsePositiveIntId(req.params.id);
-    if (!id) return res.status(400).json({ message: "Invalid barangay ID" });
-    const db = getDb();
-    const [barangay] = await db.select().from(barangayRegistry)
-      .where(and(eq(barangayRegistry.id, id), eq(barangayRegistry.isActive, true))).limit(1);
-    if (!barangay) return res.status(404).json({ message: "Barangay not found in the active directory." });
-    if (hasCoordinates(barangay)) return res.json(barangay);
+    if (!id) return res.status(400).json({ message: "Invalid location ID." });
+    try {
+      const result = await saveBarangayPin(id);
+      res.json(result.record);
+    } catch (error) {
+      if (error instanceof RegistryPinError) return res.status(error.status).json({ message: error.message });
+      next(error);
+    }
+  });
 
-    const coordinates = await geocodeBarangay(barangay);
-    if (!coordinates) return res.status(404).json({ message: "No verified coordinates found for this barangay." });
-    await db.update(barangayRegistry).set({ ...coordinates, updatedAt: new Date() })
-      .where(and(eq(barangayRegistry.id, id), eq(barangayRegistry.isActive, true),
-        or(isNull(barangayRegistry.latitude), isNull(barangayRegistry.longitude))));
-    enterpriseCache.invalidate("barangays:");
-    const [updated] = await db.select().from(barangayRegistry).where(eq(barangayRegistry.id, id)).limit(1);
-    if (!updated) return res.status(404).json({ message: "Barangay not found." });
-    return res.json(updated);
+  app.post(api.gis.scanPins.path, isAdmin, writeLimiter, async (req, res) => {
+    const input = api.gis.scanPins.input.safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Choose a valid set of schools or barangays to scan." });
+    const savePin = input.data.dimension === "school" ? saveSchoolPin : saveBarangayPin;
+    const results = [];
+    for (const id of new Set(input.data.ids)) {
+      try {
+        const pin = await savePin(id, true);
+        results.push({ id, status: pin.saved ? "saved" : "already_pinned" });
+      } catch (error) {
+        if (error instanceof RegistryPinError) {
+          results.push({ id, status: error.status === 404 ? "unavailable" : "error" });
+        } else {
+          console.error("[scan-pins] Registry lookup failed", { id, dimension: input.data.dimension });
+          results.push({ id, status: "error" });
+        }
+      }
+    }
+    res.json(results);
   });
 
   app.patch("/api/barangay-registry/:id", isAdmin, writeLimiter, async (req, res) => {
@@ -532,6 +758,7 @@ export async function registerRoutes(
       const [updated] = await db.select().from(barangayRegistry).where(eq(barangayRegistry.id, id));
       if (!updated) return res.status(404).json({ message: "Barangay not found" });
       enterpriseCache.invalidate("barangays:");
+      enterpriseCache.invalidate("gis:");
       res.json(updated);
     } catch (err) {
       res.status(500).json({ message: "Failed to update barangay" });
@@ -545,6 +772,7 @@ export async function registerRoutes(
       const db = getDb();
       await db.delete(barangayRegistry).where(eq(barangayRegistry.id, id));
       enterpriseCache.invalidate("barangays:");
+      enterpriseCache.invalidate("gis:");
       res.status(204).send();
     } catch (err) {
       res.status(500).json({ message: "Failed to delete barangay" });
@@ -789,7 +1017,7 @@ export async function registerRoutes(
         const derivedScholarship = explicitScholar || (isInkFromOr ? (col11Brgy || "INK") : undefined) || (voucher && /iskolar|konskolar/i.test(voucher) ? voucher : undefined);
 
         const addressVal = getExactOrIncludes(["address", "home address"], ["address"]);
-        const explicitBarangay = getExactOrIncludes(["barangay", "brgy"], ["barangay", "brgy"]);
+        const explicitBarangay = getExactOrIncludes(["barangay", "brgy"]);
         const explicitStrand = getExactOrIncludes(["strand", "track"], ["strand"]);
 
         return {
@@ -799,8 +1027,13 @@ export async function registerRoutes(
           previousSchool: getExactOrIncludes(["previous school", "last school", "feeder school", "school name"], ["previous school", "last school", "feeder"]),
           program: getExactOrIncludes(["program", "course", "degree"], ["program", "course"]),
           scholarship: derivedScholarship,
-          municipality: getExactOrIncludes(["municipality", "city", "town"], ["municipality"]),
-          province: getExactOrIncludes(["province"], ["province"]),
+          municipality: getExactOrIncludes(["municipality", "city", "town", "home municipality"]),
+          province: getExactOrIncludes(["province", "home province"]),
+          schoolMunicipality: getExactOrIncludes(["school municipality", "school city"]),
+          schoolProvince: getExactOrIncludes(["school province"]),
+          schoolId: getExactOrIncludes(["school id", "deped school id"]),
+          barangayCode: getExactOrIncludes(["barangay code", "psgc"]),
+          region: getExactOrIncludes(["region", "home region"]),
           barangay: explicitBarangay || (col11Brgy && !/konskolar/i.test(col11Brgy) ? col11Brgy : undefined),
           address: addressVal,
           strand: explicitStrand || col12Strand || undefined,
@@ -812,7 +1045,7 @@ export async function registerRoutes(
       });
 
       startImportSession(mappedRecords.length);
-      const syncJob = enterpriseQueue.enqueue("IMPORT_STUDENTS", { records: mappedRecords });
+      const syncJob = enterpriseQueue.enqueue("IMPORT_STUDENTS", { records: mappedRecords, batchId: randomUUID() });
 
       // Save batch memory
       const db = getDb();
@@ -866,7 +1099,7 @@ export async function registerRoutes(
     if (!records || !Array.isArray(records)) return res.status(400).json({ message: "records array is required" });
 
     // Offload batch processing to the concurrent background job queue
-    const job = enterpriseQueue.enqueue("IMPORT_STUDENTS", { records });
+    const job = enterpriseQueue.enqueue("IMPORT_STUDENTS", { records, batchId: randomUUID() });
 
     res.json({ success: true, jobId: job.id, message: "Batch queued for background processing" });
   });
@@ -943,7 +1176,7 @@ export async function registerRoutes(
   });
 
   // Python FastAPI (scikit-learn) Predictive Analytics & Retention ML Bridge
-  app.get("/api/analytics/ml-insights", async (req, res) => {
+  app.get("/api/analytics/ml-insights", requireStaffPage("analytics"), async (req, res) => {
     try {
       const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
       const insights = await getMlAnalyticsInsights(forceRefresh);
@@ -1111,8 +1344,15 @@ export async function registerRoutes(
   app.post("/api/imports/match-resolution", isAdmin, writeLimiter, async (req, res) => {
     const db = getDb();
 
-    const { importedName, officialSchoolId, createAlias } = req.body;
-    if (!importedName || !officialSchoolId) return res.status(400).json({ message: "importedName and officialSchoolId required" });
+    const input = z.object({
+      importedName: z.string().trim().min(1).max(255), officialSchoolId: z.coerce.number().int().positive(),
+      createAlias: z.boolean().optional(),
+    }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "importedName and officialSchoolId required" });
+    const { importedName, officialSchoolId, createAlias } = input.data;
+    const [targetSchool] = await db.select().from(schoolRegistry)
+      .where(and(eq(schoolRegistry.id, officialSchoolId), eq(schoolRegistry.isActive, true))).limit(1);
+    if (!targetSchool || !isSchoolDirectoryEntry(targetSchool)) return res.status(404).json({ message: "School is unavailable" });
 
     // 1. Save History (Self-Learning)
     const existingHistory = await db.select().from(schoolMatchHistory).where(eq(schoolMatchHistory.importedName, importedName)).limit(1);
@@ -1120,12 +1360,13 @@ export async function registerRoutes(
       await db.update(schoolMatchHistory).set({
         occurrences: existingHistory[0].occurrences + 1,
         officialSchoolId,
+        resolvedBy: createAlias ? "Admin" : "Record correction",
       }).where(eq(schoolMatchHistory.id, existingHistory[0].id));
     } else {
       await db.insert(schoolMatchHistory).values({
         importedName,
         officialSchoolId,
-        resolvedBy: "Admin"
+        resolvedBy: createAlias ? "Admin" : "Record correction",
       });
     }
 
@@ -1134,11 +1375,7 @@ export async function registerRoutes(
       const normalized = normalizeSchoolName(importedName);
       const existingAlias = await db.select().from(schoolAliases).where(eq(schoolAliases.normalizedAlias, normalized)).limit(1);
       if (existingAlias.length === 0) {
-        await db.insert(schoolAliases).values({
-          schoolRegistryId: officialSchoolId,
-          aliasName: importedName,
-          normalizedAlias: normalized
-        });
+        await db.insert(schoolAliases).values(schoolAliasFields(importedName, targetSchool, "Verified import correction"));
       }
     }
 
@@ -1150,16 +1387,22 @@ export async function registerRoutes(
       matchConfidence: 100
     }).where(and(eq(studentImports.previousSchool, importedName), eq(studentImports.importStatus, "Unmatched")));
 
-    const [targetSchool] = await db.select().from(schoolRegistry).where(eq(schoolRegistry.id, officialSchoolId)).limit(1);
-    const nextMappingStatus = targetSchool && hasCoordinates(targetSchool) ? "mapped" : "needs_review";
+    const nextMappingStatus = hasCoordinates(targetSchool) ? "mapped" : "needs_review";
 
     await db.update(studentsProcessed).set({
       schoolRegistryId: officialSchoolId,
       mappingStatus: nextMappingStatus,
+      schoolResolutionMethod: "override",
     }).where(
-      or(
-        eq(studentsProcessed.lastSchoolName, importedName),
-        eq(studentsProcessed.previousSchool, importedName),
+      and(
+        isNull(studentsProcessed.schoolRegistryId),
+        or(isNull(studentsProcessed.schoolResolutionMethod), ne(studentsProcessed.schoolResolutionMethod, "ineligible")),
+        or(isNull(studentsProcessed.schoolMunicipality), eq(studentsProcessed.schoolMunicipality, targetSchool.municipality ?? "")),
+        or(isNull(studentsProcessed.schoolProvince), eq(studentsProcessed.schoolProvince, targetSchool.province ?? "")),
+        or(
+          eq(studentsProcessed.lastSchoolName, importedName),
+          eq(studentsProcessed.previousSchool, importedName),
+        ),
       ),
     );
 
@@ -1174,11 +1417,17 @@ export async function registerRoutes(
   // ---------------------------------------------------------------------------
   app.post("/api/admin/unmapped/generate-plan", isAdmin, async (req, res) => {
     try {
-      const includeGoogleFallback = Boolean(req.body?.includeGoogleFallback);
+      const googleGeocodingConfigured = Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim());
+      const includeGoogleFallback = req.body?.includeGoogleFallback === true && googleGeocodingConfigured;
       const db = getDb();
 
       const [allProcessed, pendingImports, allSchools, allAliases] = await Promise.all([
-        db.select().from(studentsProcessed).where(ne(studentsProcessed.enrollmentStatus, "Archived")),
+        db.select().from(studentsProcessed).where(and(
+          ne(studentsProcessed.enrollmentStatus, "Archived"),
+          notExists(db.select({ id: gisStudentConfirmations.studentId }).from(gisStudentConfirmations).where(and(
+            eq(gisStudentConfirmations.studentId, studentsProcessed.id), eq(gisStudentConfirmations.dimension, "school"),
+          ))),
+        )),
         db.select().from(studentImports).where(eq(studentImports.importStatus, "Unmatched")),
         storage.listSchoolRegistry(),
         db.select().from(schoolAliases),
@@ -1187,9 +1436,10 @@ export async function registerRoutes(
       const activeSchools = allSchools.filter((s) => isSchoolDirectoryEntry(s) && s.isActive);
       const schoolById = new Map(activeSchools.map((s) => [s.id, s]));
       const schoolsWithCoords = activeSchools.filter((s) => hasCoordinates(s));
-      const registryMatcher = new SchoolMatchingEngine(schoolsWithCoords, allAliases);
+      const registryMatcher = new SchoolMatchingEngine(activeSchools, allAliases);
 
       const unmappedProcessed = allProcessed.filter((row) => {
+        if (row.schoolResolutionMethod === "ineligible" || row.schoolResolutionMethod === "override") return false;
         if (!row.schoolRegistryId) return true;
         if (row.mappingStatus === "needs_review" || row.mappingStatus === "pending") return true;
         const linked = schoolById.get(row.schoolRegistryId);
@@ -1210,6 +1460,7 @@ export async function registerRoutes(
       }
 
       const buckets = new Map<string, RawUnmappedBucket>();
+      let missingNameStudents = 0;
 
       const addToBucket = (opts: {
         rawName: string;
@@ -1226,10 +1477,13 @@ export async function registerRoutes(
         strand?: string | null;
       }) => {
         const cleanDisplay = (opts.rawName || "").trim();
-        if (!cleanDisplay || cleanDisplay.toLowerCase() === "unknown") return;
-
-        const normKey = normalizeSchoolName(cleanDisplay) || cleanDisplay.toLowerCase();
-        const groupKey = opts.linkedSchoolId ? `LINKED-${opts.linkedSchoolId}-${normKey}` : `RAW-${normKey}`;
+        const normKey = normalizeSchoolName(cleanDisplay);
+        if (!normKey || /^(?:NONE|UNKNOWN|NA|N A|NULL|NOT APPLICABLE|NO PREVIOUS SCHOOL)$/.test(normKey)) {
+          missingNameStudents++;
+          return;
+        }
+        const groupKey = opts.linkedSchoolId ? `LINKED-${opts.linkedSchoolId}`
+          : JSON.stringify([normKey, normalizeMunicipality(opts.municipality), normalizeGeography(opts.province)]);
 
         let bucket = buckets.get(groupKey);
         if (!bucket) {
@@ -1285,9 +1539,9 @@ export async function registerRoutes(
           studentNumber: s.studentNumber,
           fullName: s.fullName,
           course: s.course,
-          municipality: s.municipality,
-          province: s.province,
-          barangay: s.barangay,
+          municipality: linked?.municipality || s.schoolMunicipality,
+          province: linked?.province || s.schoolProvince,
+          barangay: linked?.barangay,
           studentType: s.admissionType,
           strand: s.strand,
         });
@@ -1301,8 +1555,6 @@ export async function registerRoutes(
           studentNumber: imp.studentNumber,
           fullName: imp.fullName,
           course: imp.program,
-          municipality: imp.municipality,
-          barangay: imp.barangay,
           studentType: imp.admissionType,
           strand: imp.strand,
         });
@@ -1364,8 +1616,8 @@ export async function registerRoutes(
           } else {
             // Tier 1: Existing School Registry & Aliases
             const regMatch = await registryMatcher.matchAsync(bucket.rawSchoolName, {
-              municipality: consensusMunicipalities[0],
-              province: consensusProvinces[0],
+              schoolMunicipality: consensusMunicipalities[0],
+              schoolProvince: consensusProvinces[0],
             });
 
             if (regMatch.status === "matched" && regMatch.school && hasCoordinates(regMatch.school)) {
@@ -1483,7 +1735,7 @@ export async function registerRoutes(
             // Tier 3: Optional Google Maps Geocoding Fallback (only when requested, capped to protect quota)
             if (status === "unresolved" && includeGoogleFallback && googleCallsUsed < 35) {
               googleCallsUsed += 1;
-              const geo = await geocodeSchoolPreview(bucket.rawSchoolName, consensusMunicipalities[0]);
+              const geo = await geocodeSchoolPreview(bucket.rawSchoolName, consensusMunicipalities[0], consensusProvinces[0]);
               if (geo && Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude)) {
                 status = "suggested_review";
                 proposal = {
@@ -1499,7 +1751,7 @@ export async function registerRoutes(
                   address: geo.displayName,
                   latitude: geo.latitude,
                   longitude: geo.longitude,
-                  source: "Google Maps",
+                  source: geo.source === "Google Maps" ? "Google Maps" : geo.source === "master-directory" ? "CAIR PH Dataset" : "Registry / Alias",
                   confidence: 86,
                 };
               }
@@ -1514,6 +1766,8 @@ export async function registerRoutes(
             importIds: bucket.importIds,
             sampleStudents: bucket.sampleStudents,
             consensusLocality,
+            consensusMunicipality: consensusMunicipalities[0],
+            consensusProvince: consensusProvinces[0],
             dominantStudentType,
             status,
             ambiguityReason,
@@ -1524,7 +1778,7 @@ export async function registerRoutes(
       }
 
       const totalStudents = allProcessed.length;
-      const totalUnmappedStudents = groups.reduce((acc, g) => acc + g.studentCount, 0);
+      const totalUnmappedStudents = groups.reduce((acc, g) => acc + g.studentCount, missingNameStudents);
       const readyHighGroups = groups.filter((g) => g.status === "ready_high").length;
       const readyHighStudents = groups
         .filter((g) => g.status === "ready_high")
@@ -1557,9 +1811,11 @@ export async function registerRoutes(
           reviewStudents,
           unresolvedGroups,
           unresolvedStudents,
+          missingNameStudents,
           projectedMappedPercent,
         },
         groups,
+        googleGeocodingConfigured,
       });
     } catch (err: any) {
       console.error("[unmapped/generate-plan] error:", err);
@@ -1705,56 +1961,43 @@ export async function registerRoutes(
 
         // Chunked batch updates on students_processed (500 IDs per batch)
         const processedIds: number[] = Array.isArray(item.processedIds)
-          ? item.processedIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+          ? [...new Set<number>(item.processedIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))]
           : [];
 
         if (processedIds.length > 0) {
           for (let b = 0; b < processedIds.length; b += ID_BATCH_SIZE) {
             const idChunk = processedIds.slice(b, b + ID_BATCH_SIZE);
-            await db
+            const [saved] = await db
               .update(studentsProcessed)
               .set({
                 schoolRegistryId: targetSchool.id,
                 lastSchoolType: targetSchool.schoolType || null,
                 mappingStatus: "mapped",
               })
-              .where(inArray(studentsProcessed.id, idChunk));
+              .where(and(
+                inArray(studentsProcessed.id, idChunk),
+                or(isNull(studentsProcessed.schoolRegistryId), eq(studentsProcessed.schoolRegistryId, targetSchool.id)),
+                or(isNull(studentsProcessed.schoolResolutionMethod),
+                  and(ne(studentsProcessed.schoolResolutionMethod, "override"), ne(studentsProcessed.schoolResolutionMethod, "ineligible"))),
+                notExists(db.select({ id: gisStudentConfirmations.studentId }).from(gisStudentConfirmations).where(and(
+                  eq(gisStudentConfirmations.studentId, studentsProcessed.id), eq(gisStudentConfirmations.dimension, "school"),
+                ))),
+              ));
+            resolvedStudents += saved.affectedRows;
           }
-          resolvedStudents += processedIds.length;
-        } else {
-          await db
-            .update(studentsProcessed)
-            .set({
-              schoolRegistryId: targetSchool.id,
-              lastSchoolType: targetSchool.schoolType || null,
-              mappingStatus: "mapped",
-            })
-            .where(
-              and(
-                isNull(studentsProcessed.schoolRegistryId),
-                or(
-                  eq(studentsProcessed.lastSchoolName, rawSchoolName),
-                  eq(studentsProcessed.previousSchool, rawSchoolName),
-                ),
-              ),
-            );
         }
 
-        // Also resolve matching staging rows if any
-        await db
-          .update(studentImports)
-          .set({
-            importStatus: "Matched",
-            matchedSchoolId: targetSchool.id,
-            matchRule: "smart-mapper",
-            matchConfidence: 100,
-          })
-          .where(
-            and(
-              eq(studentImports.previousSchool, rawSchoolName),
-              eq(studentImports.importStatus, "Unmatched"),
-            ),
-          );
+        const importIds: number[] = Array.isArray(item.importIds)
+          ? [...new Set<number>(item.importIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))]
+          : [];
+        for (let b = 0; b < importIds.length; b += ID_BATCH_SIZE) {
+          await db.update(studentImports).set({
+            importStatus: "Matched", matchedSchoolId: targetSchool.id, matchRule: "smart-mapper", matchConfidence: 100,
+          }).where(and(
+            inArray(studentImports.id, importIds.slice(b, b + ID_BATCH_SIZE)),
+            eq(studentImports.importStatus, "Unmatched"),
+          ));
+        }
 
         resolvedGroups += 1;
       }
@@ -1789,30 +2032,38 @@ export async function registerRoutes(
     const matchedRecords = await db.select().from(studentImports)
       .where(inArray(studentImports.importStatus, ["Matched", "Unmatched"]));
 
+    let appliedCount = 0;
     for (const record of matchedRecords) {
-      await db.insert(studentsProcessed).values({
-        studentNumber: record.studentNumber,
-        fullName: record.fullName,
-        course: record.program,
-        strand: record.strand,
-        admissionType: record.admissionType || "Freshman",
-        lastSchoolName: record.previousSchool || "Unknown",
-        lastSchoolType: "Unknown",
-        schoolRegistryId: record.matchedSchoolId,
-        municipality: record.municipality || "Laguna",
-        province: "Laguna",
-        enrollmentStatus: record.enrollmentStatus === "OE" ? "Officially Enrolled" :
-          record.enrollmentStatus === "NOE" ? "Not Officially Enrolled" :
-            (record.enrollmentStatus || "For Verification"),
-        importedSource: record.importSource,
-        mappingStatus: "verified",
+      const applied = await db.transaction(async tx => {
+        const [current] = await tx.select().from(studentImports)
+          .where(and(eq(studentImports.id, record.id), inArray(studentImports.importStatus, ["Matched", "Unmatched"])))
+          .for("update");
+        if (!current) return false;
+        await writeProcessedStudent(tx, {
+          studentNumber: current.studentNumber.trim(),
+          fullName: current.fullName,
+          course: current.program,
+          strand: current.strand,
+          admissionType: current.admissionType || "Freshman",
+          lastSchoolName: current.previousSchool || "",
+          previousSchool: current.previousSchool,
+          schoolRegistryId: current.matchedSchoolId,
+          municipality: current.municipality,
+          barangay: current.barangay,
+          iskolarNiKap: current.scholarship,
+          enrollmentStatus: current.enrollmentStatus,
+          importedSource: current.importSource,
+          sourceRowKey: createHash("sha256").update("staging:" + current.id).digest("hex"),
+          mappingStatus: current.matchedSchoolId ? "verified" : "needs_review",
+          syncedAt: new Date(),
+        });
+        await tx.update(studentImports).set({ importStatus: "Applied" }).where(eq(studentImports.id, current.id));
+        return true;
       });
-
-      await db.update(studentImports).set({ importStatus: "Applied" }).where(eq(studentImports.id, record.id));
+      if (applied) appliedCount++;
     }
-
     enterpriseCache.invalidate("gis:");
-    res.json({ success: true, appliedCount: matchedRecords.length });
+    res.json({ success: true, appliedCount });
   });
 
   app.get("/api/settings/diagnostics", isAdmin, async (req, res) => {
@@ -1868,7 +2119,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.geocode.school.path, isAdmin, writeLimiter, async (req, res) => {
+  app.post(api.geocode.school.path, isAdmin, publicApiLimiter, async (req, res) => {
     try {
       const parsed = api.geocode.school.input.safeParse(req.body);
       if (!parsed.success) {
@@ -1878,9 +2129,12 @@ export async function registerRoutes(
         return res.status(400).json({ success: false as const, message });
       }
 
-      const { name, municipality } = parsed.data;
-
-      const result = await geocodeSchoolPreview(name, municipality);
+      const { name, municipality, province, registryId } = parsed.data;
+      const school = registryId ? await storage.getSchoolRegistry(registryId) : undefined;
+      if (registryId && (!school || !isSchoolDirectoryEntry(school))) {
+        return res.status(404).json({ success: false as const, message: "School not found in the directory." });
+      }
+      const result = school ? await geocodeRegisteredSchool(school) : await geocodeSchoolPreview(name, municipality, province);
       if (!result) {
         return res.status(404).json({
           success: false as const,
@@ -1891,6 +2145,7 @@ export async function registerRoutes(
       return res.json({
         success: true as const,
         ...result,
+        ...(school ? { schoolId: school.id } : {}),
       });
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -1923,7 +2178,7 @@ export async function registerRoutes(
     res.json({ registry });
   });
 
-  app.get(api.mapping.queue.path, async (_req, res) => {
+  app.get(api.mapping.queue.path, requireStaffPage("students"), async (_req, res) => {
     const queue = await getMappingQueue();
     res.json(queue);
   });
@@ -1955,8 +2210,21 @@ export async function registerRoutes(
     }
   });
 
-  app.get(api.gis.processedStudents.path, async (_req, res) => {
+  app.get(api.gis.processedStudents.path, async (req, res) => {
+    const view = z.enum(["students", "scholars", "map", "analytics"]).catch("students").parse(req.query.view);
+    if (req.user?.role === "staff" && !canAccessStaffPage(req.user, view)) {
+      return res.status(403).json({ message: "This page is disabled for your staff account." });
+    }
     const rows = await getProcessedStudents();
+    if (req.user?.role === "staff" && view === "scholars") {
+      return res.json(rows.filter(row => isBarangayScholar(row.iskolarNiKap))
+        .map(row => ({ ...row, contactNumber: null, schedule: null, requirements: null })));
+    }
+    if (req.user?.role === "staff" && (view === "analytics" || view === "map")) {
+      return res.json(reconcileStudents(rows).rows.map(row => ({
+        ...row, studentNumber: `record-${row.id}`, fullName: "", contactNumber: null, schedule: null, requirements: null,
+      })));
+    }
     res.json(rows);
   });
 
@@ -1995,7 +2263,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post(api.gis.batchUpdateStudentStatus.path, isStaffOrAdmin, writeLimiter, async (req, res) => {
+  app.post(api.gis.batchUpdateStudentStatus.path, isStaffOrAdmin, requireStaffPage("students"), writeLimiter, async (req, res) => {
     try {
       const input = api.gis.batchUpdateStudentStatus.input.parse(req.body);
       if ((req.user as any)?.role === "staff" && input.enrollmentStatus !== "Dropped") {
@@ -2018,7 +2286,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get(api.gis.mapData.path, async (req, res) => {
+  app.get(api.gis.mapData.path, requireStaffPage("map"), async (req, res) => {
     try {
       const input = api.gis.mapData.input.parse({
         scholarships: req.query.scholarships,
@@ -2032,10 +2300,7 @@ export async function registerRoutes(
 
       const scholArr = toArray(input.scholarships);
       const progArr = toArray(input.programs);
-      const cacheKey = `gis:map:${JSON.stringify(scholArr || [])}:${JSON.stringify(progArr || [])}`;
-      const mapData = await enterpriseCache.getOrSet(cacheKey, 60, () =>
-        getGisMapData(scholArr, progArr),
-      );
+      const mapData = await getGisMapData(scholArr, progArr);
       res.json(mapData);
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -2046,7 +2311,19 @@ export async function registerRoutes(
     }
   });
 
-  app.get(api.gis.overview.path, async (_req, res) => {
+  app.get("/api/gis/barangay-map-data", requireStaffPage("map"), async (req, res, next) => {
+    try {
+      const input = api.gis.mapData.input.parse({ scholarships: req.query.scholarships, programs: req.query.programs });
+      const scholarships = typeof input.scholarships === "string" ? [input.scholarships] : input.scholarships;
+      const programs = typeof input.programs === "string" ? [input.programs] : input.programs;
+      res.json(await buildCanonicalMapData("barangay", scholarships, programs));
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ message: "Invalid filter parameters" });
+      next(error);
+    }
+  });
+
+  app.get(api.gis.overview.path, requireStaffPage("dashboard"), async (_req, res) => {
     const stats = await enterpriseCache.getOrSet("gis:overview", 60, () => getGisOverviewStats());
     res.json(stats);
   });

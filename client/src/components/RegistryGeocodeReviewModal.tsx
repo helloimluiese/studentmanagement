@@ -3,17 +3,18 @@ import { useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, CheckCircle2, XCircle, MapPin, AlertCircle, Trash2, Edit2, RefreshCw, X, AlertTriangle } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useJsApiLoader } from "@react-google-maps/api";
+import { requestGeocodeSchoolOrThrow } from "@/lib/geocodeSchoolApi";
+import { refreshRegistryMapping } from "@/lib/gisRegistry";
+import { hasCoordinates } from "@shared/schoolRegistry";
 import type { SchoolRegistry as School } from "@shared/schema";
 import { inferSchoolType } from "@/lib/utils";
-import { detectLocationMismatch, isAmbiguousSchoolName, buildSmartGeocodeQuery } from "@shared/locationIntelligence";
-
-import { GOOGLE_MAPS_LIBRARIES, GOOGLE_MAPS_VERSION } from "@/lib/googleMapsConfig";
+import { detectLocationMismatch } from "@shared/locationIntelligence";
 
 interface RegistryGeocodeReviewModalProps {
   open: boolean;
@@ -27,7 +28,8 @@ interface RegistryGeocodeReviewModalProps {
 interface GeocodeResult {
   schoolId: number;
   name: string;
-  searchQuery: string;   // editable search query used for geocoding
+  searchQuery: string;
+  source?: string;
   status: "pending" | "processing" | "success" | "failed";
   foundAddress?: string;
   lat?: number;
@@ -59,92 +61,22 @@ function findDuplicate(lat: number, lng: number, currentId: number, allSchools: 
   return undefined;
 }
 
-async function geocodeSingle(
-  geocoder: google.maps.Geocoder,
-  searchQuery: string,
-  originalSchoolName?: string,
-  fallbackLocationHint?: string
-): Promise<{
-  lat: number; lng: number; foundAddress: string; municipality: string; province: string;
-  actualQueryUsed: string;
-}> {
-  let response;
-  let actualQueryUsed = searchQuery;
-  let res;
-
-  const isGeneric = (result: google.maps.GeocoderResult) => {
-    return result.types.includes("administrative_area_level_1") || 
-           result.types.includes("administrative_area_level_2") || 
-           result.types.includes("country") ||
-           result.types.includes("locality");
+async function geocodeSingle(searchQuery: string, school: School) {
+  const [name, municipality, province] = searchQuery === school.schoolName
+    ? [school.schoolName] : searchQuery.split(",").map(part => part.trim());
+  const result = await requestGeocodeSchoolOrThrow({
+    schoolName: name, municipality: municipality || school.municipality, province: province || school.province,
+    registryId: searchQuery === school.schoolName ? school.id : undefined,
+  });
+  if (result.schoolId && result.schoolId !== school.id) {
+    throw new Error("This pin belongs to a different school in the directory.");
+  }
+  return {
+    lat: result.latitude, lng: result.longitude, foundAddress: result.displayName,
+    municipality: result.municipality || school.municipality || "",
+    province: result.province || school.province || "",
+    source: result.source,
   };
-
-  let primaryRes: any = null;
-
-  try {
-    // Step 1: Try the primary query
-    response = await geocoder.geocode({ address: searchQuery, region: "ph" });
-    if (response.results && response.results.length > 0) {
-       res = response.results[0];
-       primaryRes = res;
-       
-       // If generic and we have an unedited query + a fallback hint, force fallback
-       if (isGeneric(res) && originalSchoolName && searchQuery === `${originalSchoolName}, Philippines` && fallbackLocationHint) {
-          res = null;
-       }
-    }
-  } catch (err) {
-    // primary search failed, proceed to fallback if eligible
-  }
-
-  // Step 2: Fallback to localized search if primary failed or was generic
-  if (!res && originalSchoolName && searchQuery === `${originalSchoolName}, Philippines` && fallbackLocationHint) {
-     const fallbackQuery = `${originalSchoolName}, ${fallbackLocationHint}, Philippines`;
-     try {
-       const fallbackResponse = await geocoder.geocode({ address: fallbackQuery, region: "ph" });
-       if (fallbackResponse.results && fallbackResponse.results.length > 0) {
-          const fallbackRes = fallbackResponse.results[0];
-          // ONLY accept fallback if it is NOT generic, or if the primary search didn't even find a generic area
-          if (!isGeneric(fallbackRes) || !primaryRes) {
-             res = fallbackRes;
-             actualQueryUsed = fallbackQuery;
-          } else {
-             // Fallback is also generic, but we had a primary generic result (like "Camarines Norte").
-             // Stick to the primary result!
-             res = primaryRes;
-          }
-       }
-     } catch (err) {
-       // fallback failed, stick to primary generic if exists
-       res = primaryRes;
-     }
-  }
-
-  // If fallback was never attempted but res was cleared to null (to force fallback), restore it if fallback was skipped
-  if (!res && primaryRes) {
-     res = primaryRes;
-  }
-
-  if (!res) {
-     throw new Error("No results found on Google Maps.");
-  }
-
-  // STRICT GEOCODING (Task 4): If the result is just a generic city/province instead of the actual school,
-  // we strictly reject it so the user can manually pin it instead of dropping it in the middle of nowhere.
-  if (isGeneric(res)) {
-     throw new Error("Strict Mode: Found generic city/province bounds instead of an exact establishment. Please pin manually.");
-  }
-  
-  const lat = res.geometry.location.lat();
-  const lng = res.geometry.location.lng();
-  let municipality = "";
-  let province = "";
-  for (const comp of res.address_components) {
-    if (comp.types.includes("locality")) municipality = comp.long_name;
-    if (comp.types.includes("administrative_area_level_2")) province = comp.long_name;
-    if (!province && comp.types.includes("administrative_area_level_1")) province = comp.long_name;
-  }
-  return { lat, lng, foundAddress: res.formatted_address, municipality, province, actualQueryUsed };
 }
 
 export function RegistryGeocodeReviewModal({
@@ -162,17 +94,10 @@ export function RegistryGeocodeReviewModal({
 
   const { data: allSchools = [] } = useQuery<School[]>({ queryKey: ["/api/schoolRegistry"] });
 
-  const { isLoaded } = useJsApiLoader({
-    version: GOOGLE_MAPS_VERSION,
-    id: "google-map-script",
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "",
-    libraries: GOOGLE_MAPS_LIBRARIES,
-  });
-
   const hasStartedRef = useRef(false);
 
   useEffect(() => {
-    if (open && schoolsToProcess.length > 0 && !hasStartedRef.current && isLoaded) {
+    if (open && schoolsToProcess.length > 0 && !hasStartedRef.current) {
       hasStartedRef.current = true;
       startBatchGeocode();
     }
@@ -180,7 +105,7 @@ export function RegistryGeocodeReviewModal({
       hasStartedRef.current = false;
       setResults([]);
     }
-  }, [open, schoolsToProcess, isLoaded]);
+  }, [open, schoolsToProcess]);
 
   // Keep results in sync with any manual edits done via SchoolFormDialog
   useEffect(() => {
@@ -190,7 +115,7 @@ export function RegistryGeocodeReviewModal({
       let hasChanges = false;
       const newResults = currentResults.map(r => {
         const dbSchool = allSchools.find(s => s.id === r.schoolId);
-        if (dbSchool && dbSchool.source === "Google Geocoding Manual Assist" && dbSchool.latitude && dbSchool.longitude) {
+        if (dbSchool && hasCoordinates(dbSchool)) {
           // If the DB already has manual coordinates, but our result doesn't reflect this
           if (r.mismatchStatus !== "manually-edited") {
             hasChanges = true;
@@ -216,38 +141,17 @@ export function RegistryGeocodeReviewModal({
 
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-  const buildQuery = (school: School) => {
-    const studentHint = studentOriginsMap?.get(school.id);
-    const smart = buildSmartGeocodeQuery(school.schoolName, {
-      municipality: school.municipality || undefined,
-      studentOriginHint: studentHint,
-    });
-    return smart.query;
-  };
-
-  const getFallbackHint = (school: School) => {
-    if (school.municipality) return school.municipality;
-    if (studentOriginsMap?.has(school.id)) return studentOriginsMap.get(school.id);
-    return undefined;
-  };
-
   const startBatchGeocode = async () => {
-    if (!window.google?.maps?.places) {
-      toast({ title: "Google Maps Error", description: "Google Maps API is not loaded.", variant: "destructive" });
-      onOpenChange(false);
-      return;
-    }
     setIsProcessing(true);
     const initial: GeocodeResult[] = schoolsToProcess.map((s) => ({
       schoolId: s.id,
       name: s.schoolName,
-      searchQuery: buildQuery(s),
+      searchQuery: s.schoolName,
       status: "pending",
       schoolType: inferSchoolType(s.schoolName) || s.schoolType || "Unknown",
     }));
     setResults([...initial]);
 
-    const geocoder = new window.google.maps.Geocoder();
     for (let i = 0; i < schoolsToProcess.length; i++) {
       setResults((cur) => {
         const next = [...cur];
@@ -255,10 +159,7 @@ export function RegistryGeocodeReviewModal({
         return next;
       });
       try {
-        const originalSchool = schoolsToProcess.find(s => s.id === initial[i].schoolId);
-        const hint = originalSchool ? getFallbackHint(originalSchool) : undefined;
-        
-        const geo = await geocodeSingle(geocoder, initial[i].searchQuery, initial[i].name, hint);
+        const geo = await geocodeSingle(initial[i].searchQuery, schoolsToProcess[i]);
         const dupName = findDuplicate(geo.lat, geo.lng, initial[i].schoolId, allSchools);
         
         // ── Location Mismatch Detection ──────────────────────────────────
@@ -281,31 +182,13 @@ export function RegistryGeocodeReviewModal({
           mismatchMessage = mismatch.message;
         }
         
-        // For ambiguous schools (AMA, STI, etc.): if first geocode was a generic
-        // query and we have student origin data, auto-retry with enriched query
-        let finalGeo = geo;
-        if (mismatch.isAmbiguous && mismatch.suggestedQuery && mismatch.suggestedQuery !== initial[i].searchQuery) {
-          try {
-            await delay(300);
-            const retryGeo = await geocodeSingle(geocoder, mismatch.suggestedQuery, initial[i].name, hint);
-            finalGeo = retryGeo;
-            mismatchStatus = "retried";
-            mismatchMessage = `Auto-retried with student demographics: ${studentHint}`;
-          } catch {
-            // Keep original result on retry failure
-          }
-        }
-        
-        const finalDupName = findDuplicate(finalGeo.lat, finalGeo.lng, initial[i].schoolId, allSchools);
-        
         setResults((cur) => {
           const next = [...cur];
           next[i] = { 
             ...next[i], 
             status: "success", 
-            ...finalGeo,
-            searchQuery: finalGeo.actualQueryUsed,
-            duplicateOf: finalDupName,
+            ...geo,
+            duplicateOf: dupName,
             mismatchStatus,
             mismatchMessage, 
           };
@@ -318,26 +201,23 @@ export function RegistryGeocodeReviewModal({
           return next;
         });
       }
-      await delay(400);
+      if (i + 1 < schoolsToProcess.length) await delay(400);
     }
     setIsProcessing(false);
   };
 
   // Re-geocode a single row using its current searchQuery
-  const retryRow = async (index: number) => {
-    if (!window.google?.maps?.places) return;
-    const geocoder = new window.google.maps.Geocoder();
+  const retryRow = async (index: number, newQuery?: string) => {
     setResults((cur) => {
       const next = [...cur];
       next[index] = { ...next[index], status: "processing", errorReason: undefined };
       return next;
     });
     try {
-      const query = results[index].searchQuery;
-      const originalSchool = schoolsToProcess.find(s => s.id === results[index].schoolId);
-      const hint = originalSchool ? getFallbackHint(originalSchool) : undefined;
-      
-      const geo = await geocodeSingle(geocoder, query, results[index].name, hint);
+      const query = newQuery ?? results[index].searchQuery;
+      const originalSchool = schoolsToProcess.find(school => school.id === results[index].schoolId);
+      if (!originalSchool) throw new Error("School record no longer exists.");
+      const geo = await geocodeSingle(query, originalSchool);
       const dupName = findDuplicate(geo.lat, geo.lng, results[index].schoolId, allSchools);
       setResults((cur) => {
         const next = [...cur];
@@ -345,7 +225,7 @@ export function RegistryGeocodeReviewModal({
           ...next[index], 
           status: "success", 
           ...geo,
-          searchQuery: geo.actualQueryUsed,
+          searchQuery: query,
           duplicateOf: dupName 
         };
         return next;
@@ -383,9 +263,7 @@ export function RegistryGeocodeReviewModal({
       next[index] = { ...next[index], searchQuery: draft, isEditingQuery: false, editQueryDraft: undefined };
       return next;
     });
-    // small wait so state settles
-    await delay(50);
-    await retryRow(index);
+    await retryRow(index, draft);
   };
 
   const toggleDiscard = (index: number) => {
@@ -397,14 +275,14 @@ export function RegistryGeocodeReviewModal({
   };
 
   const handleSave = async () => {
-    const toSave = results.filter((r) => r.status === "success" && !r.isDiscarded && r.lat && r.lng);
+    const toSave = results.filter(r => r.status === "success" && !r.isDiscarded && hasCoordinates({ latitude: r.lat, longitude: r.lng }));
     if (toSave.length === 0) {
       toast({ title: "Nothing to save", description: "No successfully geocoded schools selected." });
       return;
     }
     setIsSaving(true);
     try {
-      await Promise.all(
+      const updates = await Promise.allSettled(
         toSave.map((r) => {
           let schoolType = r.schoolType;
           if (!schoolType || schoolType === "Unknown") {
@@ -418,18 +296,16 @@ export function RegistryGeocodeReviewModal({
           return apiRequest("PUT", `/api/schoolRegistry/${r.schoolId}`, {
             latitude: r.lat,
             longitude: r.lng,
-            isActive: true,
-            source: "Bulk Geocoding Manual Assist",
+            source: r.source,
             schoolType: schoolType !== "Unknown" ? schoolType : undefined,
-            ...(r.municipality ? { municipality: r.municipality } : {}),
-            ...(r.province ? { province: r.province } : {}),
           });
         })
       );
-      const savedCount = toSave.length;
-      toast({ title: "Updates Saved", description: `Successfully updated ${savedCount} schools.` });
-      queryClient.invalidateQueries({ queryKey: ["/api/schoolRegistry"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/gis/overview"] });
+      const savedIds = new Set(toSave.filter((_, index) => updates[index].status === "fulfilled").map(row => row.schoolId));
+      const savedCount = savedIds.size;
+      toast({ title: "Batch pin updates", description: savedCount + " of " + toSave.length + " pins saved.",
+        variant: savedCount < toSave.length ? "destructive" : "default" });
+      if (savedCount) await refreshRegistryMapping(queryClient, "school");
 
       // Clear the selected IDs on parent
       if (onComplete) {
@@ -437,7 +313,6 @@ export function RegistryGeocodeReviewModal({
       }
 
       // Filter out successfully saved items from local results state
-      const savedIds = new Set(toSave.map((r) => r.schoolId));
       setResults((prev) => {
         const remaining = prev.filter((r) => !savedIds.has(r.schoolId));
         // If everything is geocoded and saved, close the modal automatically
@@ -465,8 +340,8 @@ export function RegistryGeocodeReviewModal({
             <MapPin className="h-5 w-5 text-indigo-500" />
             Bulk Geocode Review
             {isProcessing && (
-              <Badge variant="outline" className="ml-2 animate-pulse bg-indigo-50 text-indigo-700 border-indigo-200">
-                Processing {processedCount} / {schoolsToProcess.length}
+              <Badge variant="outline" className="ml-2 bg-indigo-50 text-indigo-700 border-indigo-200">
+                {processedCount} / {schoolsToProcess.length} checked
               </Badge>
             )}
           </DialogTitle>
@@ -475,6 +350,9 @@ export function RegistryGeocodeReviewModal({
               ? "Fetching coordinates… Click ✏️ on any row to edit the search query if a result looks wrong."
               : `Found ${successCount} of ${schoolsToProcess.length}. Edit queries and re-geocode as needed, then Save.`}
           </DialogDescription>
+          {isProcessing && (
+            <Progress aria-label="School locations checked" value={100 * processedCount / schoolsToProcess.length} className="h-2" />
+          )}
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto bg-white relative">
@@ -563,7 +441,7 @@ export function RegistryGeocodeReviewModal({
                             if (e.key === "Enter") void confirmEditAndRetry(index);
                             if (e.key === "Escape") cancelEditQuery(index);
                           }}
-                          placeholder="e.g. School Name, City, Philippines"
+                          placeholder="School name, municipality, province"
                         />
                         <Button size="icon" className="h-7 w-7 shrink-0 bg-indigo-600 hover:bg-indigo-700" onClick={() => void confirmEditAndRetry(index)}>
                           <RefreshCw className="h-3 w-3 text-white" />

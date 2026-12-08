@@ -1,16 +1,18 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl, type SchoolInput } from "@shared/routes";
 import { useToast } from "@/hooks/use-toast";
+import { refreshRegistryMapping } from "@/lib/gisRegistry";
 
 // ============================================
 // REST HOOKS for Schools Data
 // ============================================
 
-export function useSchools() {
+export function useSchools(enabled = true) {
   return useQuery({
     queryKey: [api.schoolRegistry.list.path],
-    queryFn: async () => {
-      const res = await fetch(api.schoolRegistry.list.path, { credentials: "include" });
+    enabled,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(api.schoolRegistry.list.path, { credentials: "include", signal });
       if (!res.ok) throw new Error('Failed to fetch schools');
       return api.schoolRegistry.list.responses[200].parse(await res.json());
     },
@@ -52,7 +54,7 @@ export function useCreateSchool() {
       return api.schoolRegistry.create.responses[201].parse(await res.json());
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [api.schoolRegistry.list.path] });
+      void refreshRegistryMapping(queryClient, "school");
       toast({
         title: "Success",
         description: "School mapped successfully.",
@@ -90,7 +92,7 @@ export function useUpdateSchool() {
       return api.schoolRegistry.update.responses[200].parse(await res.json());
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [api.schoolRegistry.list.path] });
+      void refreshRegistryMapping(queryClient, "school");
       toast({
         title: "Updated",
         description: "School mapping updated successfully.",
@@ -124,7 +126,7 @@ export function useDeleteSchool() {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [api.schoolRegistry.list.path] });
+      void refreshRegistryMapping(queryClient, "school");
       toast({
         title: "Deleted",
         description: "School mapping removed.",

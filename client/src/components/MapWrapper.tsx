@@ -26,8 +26,6 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Building2,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Compass,
   Edit2,
   Eye,
@@ -35,14 +33,18 @@ import {
   Globe,
   Heart,
   Layers,
+  List,
   Map as MapIcon,
   MapPin,
+  Minus,
   MonitorPlay,
   Moon,
   Mountain,
   Navigation,
   Pen,
+  Plus,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Zap,
   X,
@@ -97,7 +99,6 @@ interface MapWrapperProps {
   analyticsVisibility: AnalyticsVisibility;
   mapSettings: MapDisplaySettings;
   drawSettings: DrawDisplaySettings;
-  clearDrawSignal?: number;
   onAnalyticsVisibilityChange?: (key: keyof AnalyticsVisibility, checked: boolean) => void;
   onMapSettingChange?: <K extends keyof MapDisplaySettings>(key: K, value: MapDisplaySettings[K]) => void;
   onDrawSettingChange?: (key: keyof DrawDisplaySettings, checked: boolean) => void;
@@ -167,9 +168,9 @@ function getStableIndex(id: string) {
 
 function createSchoolIcon(
   cluster: SchoolCluster,
-  options: { showLabel: boolean; showNameLabel: boolean; zoom: number; isPresenting: boolean; programFilters: ProgramFilters; isScholarsMode?: boolean },
+  options: { showLabel: boolean; showNameLabel: boolean; hideLabels: boolean; zoom: number; isPresenting: boolean; programFilters: ProgramFilters; isScholarsMode?: boolean },
 ) {
-  const { showLabel, showNameLabel, zoom, isPresenting, programFilters, isScholarsMode } = options;
+  const { showLabel, showNameLabel, hideLabels, zoom, isPresenting, programFilters, isScholarsMode } = options;
   const isCluster = cluster.schools.length > 1;
   const clusterColors = isCluster ? getClusterProgramColors(cluster, programFilters, isScholarsMode) : null;
   const color = clusterColors?.primary || getSchoolProgramColor(cluster.schools[0], programFilters, isScholarsMode);
@@ -185,7 +186,7 @@ function createSchoolIcon(
     ? "Cluster"
     : (isScholarsMode ? "Barangay" : cluster.schools[0].dominantProgram?.code || cluster.schools[0].institutionType || "Feeder Institution");
 
-  const shouldShowNameBadge = showNameLabel && !isCluster && (zoom >= 13 || (isPresenting && zoom >= 12));
+  const shouldShowNameBadge = !hideLabels && showNameLabel && !isCluster && (zoom >= 13 || (isPresenting && zoom >= 12));
   const stableIndex = getStableIndex(cluster.id);
 
   return L.divIcon({
@@ -202,11 +203,11 @@ function createSchoolIcon(
           </div>
         </div>
         ${shouldShowNameBadge ? `<div class="gis-marker-name-label" aria-hidden="false">${escapeHtml(primaryTitle)}</div>` : ""}
-        <div class="gis-marker-label" role="tooltip" aria-hidden="${showLabel ? "false" : "true"}">
+        ${hideLabels ? "" : `<div class="gis-marker-label" role="tooltip" aria-hidden="${showLabel ? "false" : "true"}">
           <span class="gis-marker-label-title">${escapeHtml(primaryTitle)}</span>
           <span class="gis-marker-label-subtitle">${escapeHtml(subtitle)}</span>
           <span class="gis-marker-label-meta">${escapeHtml(meta)}</span>
-        </div>
+        </div>`}
       </div>
     `,
     className: "custom-leaflet-icon",
@@ -428,6 +429,7 @@ const SchoolMarker = memo(function SchoolMarker({
   isPresenting,
   showLabel,
   showNameLabel,
+  hideLabels,
   zoom,
   programFilters,
   isScholarsMode,
@@ -438,13 +440,14 @@ const SchoolMarker = memo(function SchoolMarker({
   isPresenting: boolean;
   showLabel: boolean;
   showNameLabel: boolean;
+  hideLabels: boolean;
   zoom: number;
   programFilters: ProgramFilters;
   isScholarsMode?: boolean;
 }) {
   const icon = useMemo(
-    () => createSchoolIcon(cluster, { showLabel, showNameLabel, zoom, isPresenting, programFilters, isScholarsMode }),
-    [cluster, isPresenting, programFilters, showLabel, showNameLabel, zoom, isScholarsMode],
+    () => createSchoolIcon(cluster, { showLabel, showNameLabel, hideLabels, zoom, isPresenting, programFilters, isScholarsMode }),
+    [cluster, isPresenting, programFilters, showLabel, showNameLabel, hideLabels, zoom, isScholarsMode],
   );
 
   return (
@@ -500,14 +503,12 @@ function MiniStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function LegendItem({ color, label }: { color: string; label: string }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="h-3 w-3 rounded-full shadow-sm" style={{ backgroundColor: color }} />
-      <span className="min-w-0 truncate">{label}</span>
-    </div>
-  );
-}
+const scholarDensityLegend = [
+  { id: "high", color: "#e11d48", label: "High (250+)" },
+  { id: "medium-high", color: "#2563eb", label: "Medium-high (100–249)" },
+  { id: "medium", color: "#0f766e", label: "Medium (40–99)" },
+  { id: "low", color: "#64748b", label: "Low (1–39)" },
+];
 
 function ProgramMapLegend({
   analytics,
@@ -515,85 +516,79 @@ function ProgramMapLegend({
   leftOffset,
   isScholarsMode,
 }: {
-  analytics?: ProgramAnalytics;
+  analytics: ProgramAnalytics;
   filters: ProgramFilters;
   leftOffset: number;
   isScholarsMode?: boolean;
 }) {
-  const [open, setOpen] = useState(() => {
-    if (typeof window === "undefined") return true;
-    return window.innerWidth >= 768;
-  });
-
-  if (isScholarsMode) {
-    return (
-      <div className={cn("program-map-legend", open && "is-open")} style={{ "--program-legend-left": `${leftOffset}px` } as CSSProperties}>
-        <button type="button" className="program-map-legend-toggle" onClick={() => setOpen((current) => !current)}>
-          <span>Scholar Density</span>
-          <span className="program-map-legend-count">{analytics?.totalStudents.toLocaleString() || 0}</span>
-        </button>
-        {open && (
-          <div className="program-map-legend-body">
-            <p className="program-map-legend-active">Scholars per Barangay</p>
-            <div className="grid grid-cols-1 gap-y-1.5 text-[11px]">
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <LegendItem color="#e11d48" label="High Density (250+)" />
-              </div>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <LegendItem color="#2563eb" label="Medium-High (100-249)" />
-              </div>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <LegendItem color="#0f766e" label="Medium (40-99)" />
-              </div>
-              <div className="flex min-w-0 items-center justify-between gap-2">
-                <LegendItem color="#64748b" label="Low (1-39)" />
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const activeLabel = [
-    filters.college !== ALL_PROGRAM_FILTER ? filters.college : "",
-    filters.program !== ALL_PROGRAM_FILTER ? filters.program : "",
-    filters.track !== ALL_PROGRAM_FILTER ? filters.track : "",
-  ].filter(Boolean).join(" / ") || "All Programs";
-  const legendItems = analytics?.departmentDistribution.length
-    ? analytics.departmentDistribution
-    : [];
+  const [view, setView] = useState<"expanded" | "minimized" | "closed">(
+    () => window.matchMedia("(min-width: 768px)").matches ? "expanded" : "minimized",
+  );
+  const panelId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const expanded = view === "expanded";
+  const closed = view === "closed";
+  const title = isScholarsMode ? "Scholar density" : "Program legend";
+  const description = isScholarsMode ? "Scholars per barangay" :
+    [filters.college, filters.program, filters.track].filter(filter => filter !== ALL_PROGRAM_FILTER).join(" / ");
+  const legendItems: { id: string; label: string; color: string; count?: number }[] = isScholarsMode
+    ? scholarDensityLegend
+    : analytics.departmentDistribution.map(item => ({
+      id: item.department,
+      label: item.departmentName || item.department,
+      color: item.color,
+      count: item.count,
+    }));
+  const toggleLabel = `${expanded ? "Minimize" : closed ? "Show" : "Expand"} ${title.toLowerCase()}`;
+  const totalLabel = isScholarsMode
+    ? (analytics.totalStudents === 1 ? "scholar" : "scholars")
+    : (analytics.totalStudents === 1 ? "student" : "students");
 
   return (
-    <div className={cn("program-map-legend", open && "is-open")} style={{ "--program-legend-left": `${leftOffset}px` } as CSSProperties}>
-      <button
-        type="button"
-        className="program-map-legend-toggle"
-        onClick={() => setOpen((current) => !current)}
-        aria-expanded={open}
-      >
-        <span>Program Legend</span>
-        <span className="program-map-legend-count">{analytics?.totalStudents.toLocaleString() || 0}</span>
-      </button>
-      {open && (
-        <div className="program-map-legend-body">
-          <p className="program-map-legend-active">{activeLabel}</p>
-          {legendItems.length > 0 ? (
-            <div className="grid grid-cols-1 gap-y-1.5 text-[11px]">
-              {legendItems.map((item) => (
-                <div key={item.department} className="flex min-w-0 items-center justify-between gap-2">
-                  <LegendItem color={item.color} label={item.departmentName || item.department} />
-                  <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[10px] font-black text-white">
-                    {item.count.toLocaleString()}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="rounded-md bg-slate-50 px-2 py-2 text-[11px] font-semibold text-slate-500">No active program matches.</p>
-          )}
-        </div>
-      )}
+    <div className={cn("program-map-legend", expanded && "program-map-legend-expanded")}
+      style={{ "--program-legend-left": `${leftOffset}px` } as CSSProperties}>
+      <div className="flex items-center gap-0.5 p-1.5">
+        <button ref={toggleRef} type="button"
+          className="group flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          aria-label={toggleLabel} title={toggleLabel} aria-expanded={expanded} aria-controls={panelId}
+          aria-describedby={closed ? undefined : `${panelId}-total`}
+          onClick={() => setView(expanded ? "minimized" : "expanded")}>
+          <List className="size-4 shrink-0 text-[var(--workspace-accent-ink)]" aria-hidden />
+          <span className="min-w-0 flex-1 py-1">
+            <span className="block text-xs font-semibold leading-4">{closed ? "Legend" : title}</span>
+            {!closed && <span id={`${panelId}-total`} className={cn("text-[11px] leading-4 tabular-nums text-muted-foreground", !expanded && "sr-only")}>
+              {analytics.totalStudents.toLocaleString()} {totalLabel}
+            </span>}
+          </span>
+          {!closed && <span className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground group-hover:text-foreground">
+            {expanded ? <Minus className="size-3.5" aria-hidden /> : <Plus className="size-3.5" aria-hidden />}
+          </span>}
+        </button>
+        {!closed && (
+          <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 rounded-[9px] text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            title={`Close ${title.toLowerCase()}`} aria-label={`Close ${title.toLowerCase()}`}
+            onClick={() => {
+              setView("closed");
+              toggleRef.current?.focus({ preventScroll: true });
+            }}>
+            <X aria-hidden />
+          </Button>
+        )}
+      </div>
+      <div id={panelId} hidden={!expanded} className="program-map-legend-body">
+        {description && <p className="mb-2 px-1 text-[11px] leading-snug text-muted-foreground">{description}</p>}
+        {legendItems.length ? (
+          <ul className="divide-y divide-border/70 rounded-xl bg-muted/45 px-2.5 text-xs">
+            {legendItems.map(({ id, color, label, count }) => (
+              <li key={id} className="flex min-h-7 items-center gap-2 py-1.5">
+                <span className="size-2 shrink-0 self-center rounded-full border border-black/10 dark:border-white/15" style={{ backgroundColor: color }} aria-hidden />
+                <span className="min-w-0 flex-1 break-words">{label}</span>
+                {count !== undefined && <span className="shrink-0 tabular-nums text-muted-foreground">{count.toLocaleString()}</span>}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="rounded-xl bg-muted/45 px-2.5 py-2 text-xs text-muted-foreground">No program matches.</p>}
+      </div>
     </div>
   );
 }
@@ -657,6 +652,7 @@ function getBasemapIcon(id: BasemapStyle) {
     case "minimal":
       return <Sparkles className="h-3.5 w-3.5" />;
     case "topo":
+    case "topo-clean":
       return <Mountain className="h-3.5 w-3.5" />;
     case "satellite":
       return <Globe className="h-3.5 w-3.5" />;
@@ -678,7 +674,6 @@ export default function MapWrapper({
   analyticsVisibility,
   mapSettings,
   drawSettings,
-  clearDrawSignal = 0,
   onAnalyticsVisibilityChange,
   onMapSettingChange,
   onDrawSettingChange,
@@ -695,19 +690,18 @@ export default function MapWrapper({
   legendOffsetPx = 12,
   isScholarsMode,
 }: MapWrapperProps) {
-  const schoolsQuery = useSchools();
+  const schoolsQuery = useSchools(providedSchools === undefined);
   const schools = providedSchools || coerceProgramSchools(schoolsQuery.data || []);
   const [mounted, setMounted] = useState(false);
   const [zoom, setZoom] = useState(11);
   const [currentBounds, setCurrentBounds] = useState<L.LatLngBounds | null>(null);
   const [isDrawingEnabled, setIsDrawingEnabled] = usePersistentState("trimex-gis-map:draw-toolbar-open-v2", false);
   const drawing = useDrawing();
-  const lastExternalClearSignal = useRef(clearDrawSignal);
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
 
   const customizationTitleId = useId();
   const mapControlsId = useId();
-  const [mapControlsCollapsed, setMapControlsCollapsed] = useState(false);
+  const [mapControlsOpen, setMapControlsOpen] = useState(false);
   const interactionProfile = useMapInteractionProfile();
   const uiMapSettings = useMemo(() => normalizeMapDisplaySettings(mapSettings), [mapSettings]);
   const tileConfig = useMemo(() => resolveBasemapTileUrl(uiMapSettings), [uiMapSettings]);
@@ -719,6 +713,7 @@ export default function MapWrapper({
     uiMapSettings.mapTheme === "dark"
       ? "dark"
       : uiMapSettings.basemapStyle || (uiMapSettings.minimalistMode ? "minimal" : "street");
+  const isCleanTopographic = currentBasemap === "topo-clean";
 
   const handleSelectBasemap = useCallback((styleId: BasemapStyle) => {
     if (!onMapSettingChange) return;
@@ -749,7 +744,7 @@ export default function MapWrapper({
     return clusters.filter((cluster) => paddedBounds.contains([cluster.lat, cluster.lng]));
   }, [clusters, currentBounds]);
 
-  const showMunicipalityLayer = uiMapSettings.overlays && (uiMapSettings.barangayLabels || uiMapSettings.cityLabels);
+  const showMunicipalityLayer = !isCleanTopographic && uiMapSettings.overlays && (uiMapSettings.barangayLabels || uiMapSettings.cityLabels);
 
   const annotationLayerActive = Boolean(leafletMap) && drawSettings.showDrawings;
   const annotationInteractionEnabled = annotationLayerActive && isDrawingEnabled;
@@ -807,12 +802,6 @@ export default function MapWrapper({
   }, [drawing]);
 
   useEffect(() => {
-    if (clearDrawSignal === lastExternalClearSignal.current) return;
-    lastExternalClearSignal.current = clearDrawSignal;
-    handleClear();
-  }, [clearDrawSignal, handleClear]);
-
-  useEffect(() => {
     const map = leafletMap;
     if (!map) return;
     const bump = () => {
@@ -867,14 +856,19 @@ export default function MapWrapper({
         markerZoomAnimation={true}
       >
         <TileLayer
+          key={currentBasemap}
           attribution={tileConfig.attribution}
           url={tileConfig.url}
-          subdomains={(tileConfig as any).subdomains || "abc"}
+          subdomains={tileConfig.subdomains || "abc"}
+          maxNativeZoom={tileConfig.maxNativeZoom}
           maxZoom={19}
           updateWhenIdle
           updateWhenZooming={false}
           keepBuffer={4}
-          className={uiMapSettings.mapTheme === "dark" ? "osm-dark-tiles" : undefined}
+          className={cn(
+            uiMapSettings.mapTheme === "dark" && "osm-dark-tiles",
+            currentBasemap === "workspace" && "workspace-basemap-tiles",
+          )}
         />
         <ZoomControl position="bottomright" />
         <MapInstanceBridge onReady={handleMapReady} />
@@ -910,6 +904,7 @@ export default function MapWrapper({
             isPresenting={isPresenting}
             showLabel={false}
             showNameLabel={uiMapSettings.schoolNameLabels}
+            hideLabels={isCleanTopographic}
             zoom={zoom}
             programFilters={programFilters}
           />
@@ -951,9 +946,12 @@ export default function MapWrapper({
       )}
 
       <div className="absolute right-4 top-4 z-[9999] flex flex-col items-end gap-2" data-gis-draw-occlude="right">
-        <div className="gis-liquid-glass gis-map-controls flex items-center gap-1 rounded-full border border-border/60 bg-card/95 p-1.5 text-card-foreground shadow-xl">
-          <div id={mapControlsId} hidden={mapControlsCollapsed}>
-            {!mapControlsCollapsed && (
+        <div className={cn(
+          "gis-map-controls flex items-center gap-1",
+          mapControlsOpen && "gis-liquid-glass rounded-full border border-border/60 bg-card/95 p-1.5 text-card-foreground shadow-xl",
+        )}>
+          <div id={mapControlsId} hidden={!mapControlsOpen}>
+            {mapControlsOpen && (
               <div className="flex items-center gap-1">
                 {onMapSettingChange && (
                   <Popover>
@@ -1014,9 +1012,11 @@ export default function MapWrapper({
                                 <button
                                   key={opt.id}
                                   type="button"
+                                  aria-pressed={isSelected}
                                   onClick={() => handleSelectBasemap(opt.id)}
                                   className={cn(
                                     "flex flex-col items-start text-left p-2.5 rounded-xl border transition-all text-xs relative overflow-hidden",
+                                    opt.previewImage && "col-span-full",
                                     isSelected
                                       ? "border-primary bg-primary/10 text-primary ring-1 ring-primary shadow-sm font-semibold"
                                       : "border-border/60 bg-card/60 hover:bg-muted/50 hover:border-border text-foreground hover:shadow-xs"
@@ -1032,6 +1032,9 @@ export default function MapWrapper({
                                     {isSelected && <Check className="h-3.5 w-3.5 text-primary shrink-0" strokeWidth={2.5} />}
                                   </div>
                                   <p className="text-[10px] text-muted-foreground leading-tight line-clamp-1">{opt.description}</p>
+                                  {opt.previewImage && (
+                                    <img src={opt.previewImage} alt="" decoding="async" className="mt-2 h-20 w-full rounded-md object-cover object-[center_40%]" />
+                                  )}
                                 </button>
                               );
                             })}
@@ -1043,14 +1046,14 @@ export default function MapWrapper({
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-1.5">
                               <Zap className="h-3.5 w-3.5 text-emerald-500" />
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-foreground">High Performance</span>
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-foreground">Pins</span>
                             </div>
                           </div>
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-3 min-h-11 py-1">
                               <div className="min-w-0">
                                 <Label className="text-xs font-semibold text-foreground cursor-pointer">Marker clustering</Label>
-                                <p className="text-[10px] text-muted-foreground leading-none mt-0.5">Merges dense pins to eliminate lag</p>
+                                <p className="text-[10px] text-muted-foreground leading-none mt-0.5">Group nearby pins at lower zoom levels</p>
                               </div>
                               <Switch
                                 aria-label="Marker clustering" checked={uiMapSettings.clusters}
@@ -1064,7 +1067,8 @@ export default function MapWrapper({
                                 <p className="text-[10px] text-muted-foreground leading-none mt-0.5">Show titles under pins on high zoom</p>
                               </div>
                               <Switch
-                                aria-label="School name badges" checked={uiMapSettings.schoolNameLabels}
+                                aria-label="School name badges" checked={!isCleanTopographic && uiMapSettings.schoolNameLabels}
+                                disabled={isCleanTopographic}
                                 onCheckedChange={(v) => onMapSettingChange("schoolNameLabels", v)}
                               />
                             </div>
@@ -1078,27 +1082,18 @@ export default function MapWrapper({
                           </div>
                           <div className="space-y-1 divide-y divide-border/40">
                             <div className="flex items-center justify-between gap-3 min-h-11 py-1.5">
-                              <Label className="text-xs font-medium text-foreground cursor-pointer">Roads &amp; Highways</Label>
-                              <Switch aria-label="Roads & highways" checked={uiMapSettings.roads} onCheckedChange={(v) => onMapSettingChange("roads", v)} />
-                            </div>
-                            <div className="flex items-center justify-between gap-3 min-h-11 py-1.5">
-                              <Label className="text-xs font-medium text-foreground cursor-pointer">Place &amp; street names</Label>
-                              <Switch
-                                aria-label="Place and street names" checked={uiMapSettings.basemapPlaceNames}
-                                onCheckedChange={(v) => onMapSettingChange("basemapPlaceNames", v)}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-3 min-h-11 py-1.5">
                               <Label className="text-xs font-medium text-foreground cursor-pointer">Barangay area labels</Label>
                               <Switch
-                                aria-label="Barangay area labels" checked={uiMapSettings.barangayLabels}
+                                aria-label="Barangay area labels" checked={!isCleanTopographic && uiMapSettings.barangayLabels}
+                                disabled={isCleanTopographic}
                                 onCheckedChange={(v) => onMapSettingChange("barangayLabels", v)}
                               />
                             </div>
                             <div className="flex items-center justify-between gap-3 min-h-11 py-1.5">
                               <Label className="text-xs font-medium text-foreground cursor-pointer">City / municipality labels</Label>
                               <Switch
-                                aria-label="City or municipality labels" checked={uiMapSettings.cityLabels}
+                                aria-label="City or municipality labels" checked={!isCleanTopographic && uiMapSettings.cityLabels}
+                                disabled={isCleanTopographic}
                                 onCheckedChange={(v) => onMapSettingChange("cityLabels", v)}
                               />
                             </div>
@@ -1179,15 +1174,15 @@ export default function MapWrapper({
             size="icon"
             className="gis-control-button h-11 w-11 rounded-full"
             aria-controls={mapControlsId}
-            aria-expanded={!mapControlsCollapsed}
-            aria-label={mapControlsCollapsed ? "Expand map controls" : "Collapse map controls"}
-            title={mapControlsCollapsed ? "Expand map controls" : "Collapse map controls"}
-            onClick={() => setMapControlsCollapsed((collapsed) => !collapsed)}
+            aria-expanded={mapControlsOpen}
+            aria-label={mapControlsOpen ? "Hide map tools" : "Show map tools"}
+            title={mapControlsOpen ? "Hide map tools" : "Show map tools"}
+            onClick={() => setMapControlsOpen(open => !open)}
           >
-            {mapControlsCollapsed ? (
-              <ChevronLeft className="control-button-icon h-4 w-4" aria-hidden />
+            {mapControlsOpen ? (
+              <X className="control-button-icon h-4 w-4" aria-hidden />
             ) : (
-              <ChevronRight className="control-button-icon h-4 w-4" aria-hidden />
+              <SlidersHorizontal className="control-button-icon h-4 w-4" aria-hidden />
             )}
           </Button>
         </div>

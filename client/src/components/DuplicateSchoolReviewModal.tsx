@@ -13,7 +13,7 @@ interface DuplicateSchoolReviewModalProps {
   originalSchool: School | null;
   onDeleteDuplicate: (school: School) => Promise<void>;
   onEdit?: (school: School) => void;
-  onGeocode?: (school: School) => Promise<void>;
+  onGeocode?: (school: School) => Promise<boolean>;
   studentOriginsMap?: Map<number, string>;
 }
 

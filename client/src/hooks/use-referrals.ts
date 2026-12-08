@@ -1,12 +1,13 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { api, buildUrl } from "@shared/routes";
+import { api } from "@shared/routes";
 import { queryClient } from "@/lib/queryClient";
 import type { Referral, ReferralInput } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 
-export function useReferrals() {
+export function useReferrals(enabled = true) {
   return useQuery<Referral[]>({
     queryKey: [api.referrals.list.path],
+    enabled,
   });
 }
 

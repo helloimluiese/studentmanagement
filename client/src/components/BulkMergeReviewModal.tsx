@@ -30,13 +30,14 @@ export function BulkMergeReviewModal({
   duplicateIds: Set<number>;
   duplicateMasterMap: Map<number, SchoolRegistry>;
   studentOriginsMap?: Map<number, string>;
-  onGeolocate: (school: SchoolRegistry) => Promise<void> | void;
+  onGeolocate: (school: SchoolRegistry) => Promise<boolean>;
 }) {
   const [step, setStep] = useState<MergeStep>("review");
   const [progress, setProgress] = useState(0);
   const [minimized, setMinimized] = useState(false);
   const [mergedCount, setMergedCount] = useState(0);
   const [geolocatedCount, setGeolocatedCount] = useState(0);
+  const [pinsSaved, setPinsSaved] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successfulMasters, setSuccessfulMasters] = useState<SchoolRegistry[]>([]);
   const bulkMerge = useBulkMergeSchools();
@@ -83,6 +84,7 @@ export function BulkMergeReviewModal({
         setProgress(0);
         setMergedCount(0);
         setGeolocatedCount(0);
+        setPinsSaved(0);
         setErrorMessage(null);
         setSuccessfulMasters([]);
       }, 300);
@@ -111,9 +113,10 @@ export function BulkMergeReviewModal({
     const totalToMerge = mergePairs.length;
     setMergedCount(totalToMerge);
     setGeolocatedCount(0);
+    setPinsSaved(0);
     setErrorMessage(null);
     setStep("merging");
-    setProgress(20);
+    setProgress(0);
 
     try {
       const payload = mergePairs.map((p) => ({
@@ -122,7 +125,6 @@ export function BulkMergeReviewModal({
       }));
 
       await bulkMerge.mutateAsync({ pairs: payload });
-      setProgress(100);
 
       // Collect unique masters for geolocation
       const uniqueMasterIds = new Set<number>();
@@ -136,11 +138,8 @@ export function BulkMergeReviewModal({
 
       setSuccessfulMasters(masters);
 
-      setTimeout(() => {
-        setStep("geolocating");
-        setProgress(0);
-        handleGeolocateAll(masters, totalToMerge);
-      }, 600);
+      setStep("geolocating");
+      await handleGeolocateAll(masters, totalToMerge);
     } catch (error) {
       console.error(error);
       const msg = error instanceof Error ? error.message : "Failed to merge duplicate schools.";
@@ -165,9 +164,13 @@ export function BulkMergeReviewModal({
       return;
     }
 
+    let saved = 0;
     for (let i = 0; i < masters.length; i++) {
       try {
-        await onGeolocate(masters[i]);
+        if (await onGeolocate(masters[i])) {
+          saved++;
+          setPinsSaved(saved);
+        }
       } catch (err) {
         console.error(`Failed to geolocate master ${masters[i].id}:`, err);
       }
@@ -181,7 +184,7 @@ export function BulkMergeReviewModal({
       setStep("done");
       toast({
         title: "Auto-Merge Complete",
-        description: `Successfully merged ${totalToMerge} duplicate school${totalToMerge === 1 ? "" : "s"} and updated geolocations.`,
+        description: `Merged ${totalToMerge} duplicates. ${saved} of ${masters.length} schools have verified pins.`,
       });
     }, 400);
   };
@@ -294,7 +297,6 @@ export function BulkMergeReviewModal({
                   Combining {mergedCount} duplicate pair{mergedCount === 1 ? "" : "s"} and reassigning references.
                 </p>
               </div>
-              <Progress value={progress} className="w-[80%]" />
             </div>
           )}
 
@@ -307,7 +309,7 @@ export function BulkMergeReviewModal({
                   Fetching missing addresses ({geolocatedCount} / {successfulMasters.length}) · {progress}%
                 </p>
               </div>
-              <Progress value={progress} className="w-[80%]" />
+              <Progress aria-label="Master school locations checked" value={progress} className="w-[80%]" />
             </div>
           )}
 
@@ -319,7 +321,7 @@ export function BulkMergeReviewModal({
               <div className="text-center space-y-1">
                 <h3 className="font-semibold text-xl">Success!</h3>
                 <p className="text-sm text-slate-500 text-balance">
-                  Successfully merged {mergedCount} record{mergedCount === 1 ? "" : "s"} and updated their geolocations.
+                  Merged {mergedCount} record{mergedCount === 1 ? "" : "s"}. {pinsSaved} of {successfulMasters.length} schools have verified pins.
                 </p>
               </div>
               <Button className="mt-4" onClick={() => onOpenChange(false)}>
@@ -384,8 +386,8 @@ export function BulkMergeReviewModal({
                   {step === "error" && "Auto-Merge Failed"}
                 </p>
                 <p className="truncate text-[11px] text-muted-foreground">
-                  {step === "merging" && `Merging ${mergedCount} duplicate${mergedCount === 1 ? "" : "s"} · ${progress}%`}
-                  {step === "geolocating" && `${geolocatedCount}/${successfulMasters.length} updated · ${progress}%`}
+                  {step === "merging" && `Merging ${mergedCount} duplicate${mergedCount === 1 ? "" : "s"}`}
+                  {step === "geolocating" && `${geolocatedCount}/${successfulMasters.length} checked · ${progress}%`}
                   {step === "done" && `Merged ${mergedCount} record${mergedCount === 1 ? "" : "s"}`}
                   {step === "error" && (errorMessage || "Something went wrong")}
                 </p>
@@ -416,9 +418,9 @@ export function BulkMergeReviewModal({
             </div>
           </div>
 
-          {isWorking && (
+          {step === "geolocating" && (
             <div className="mt-2.5">
-              <Progress value={progress} className="h-1.5" />
+              <Progress aria-label="Master school locations checked" value={progress} className="h-1.5" />
             </div>
           )}
         </div>

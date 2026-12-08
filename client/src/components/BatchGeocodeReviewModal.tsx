@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, CheckCircle2, XCircle, MapPin, AlertCircle, Edit2, Trash2, Check } from "lucide-react";
-import { useJsApiLoader } from "@react-google-maps/api";
+import { requestGeocodeSchoolOrThrow } from "@/lib/geocodeSchoolApi";
+import { refreshRegistryMapping } from "@/lib/gisRegistry";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -21,8 +23,6 @@ interface BatchGeocodeReviewModalProps {
   onResolveMatch?: (schoolName: string, selectedSchool: any) => void;
 }
 
-import { GOOGLE_MAPS_LIBRARIES, GOOGLE_MAPS_VERSION } from "@/lib/googleMapsConfig";
-
 interface GeocodeResult {
   name: string;
   studentAddress: string;
@@ -33,6 +33,7 @@ interface GeocodeResult {
   barangay?: string;
   lat?: number;
   lng?: number;
+  source?: string;
   errorReason?: string;
   isEditing?: boolean;
   isDiscarded?: boolean;
@@ -53,18 +54,11 @@ export function BatchGeocodeReviewModal({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   
-  const { isLoaded, loadError } = useJsApiLoader({
-    version: GOOGLE_MAPS_VERSION,
-    id: 'google-map-script',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "",
-    libraries: GOOGLE_MAPS_LIBRARIES,
-  });
-  
   // Track if we've already started processing for this open cycle
   const hasStartedRef = useRef(false);
 
   useEffect(() => {
-    if (open && schoolsToProcess.length > 0 && !hasStartedRef.current && isLoaded) {
+    if (open && schoolsToProcess.length > 0 && !hasStartedRef.current) {
       hasStartedRef.current = true;
       startBatchGeocode();
     }
@@ -73,65 +67,11 @@ export function BatchGeocodeReviewModal({
       hasStartedRef.current = false;
       setResults([]);
     }
-  }, [open, schoolsToProcess, isLoaded]);
-
-  const extractLocationComponents = (addressComponents: any[]) => {
-    let foundMunicipality = "";
-    let foundProvince = "";
-    let foundBarangay = "";
-    
-    for (const component of addressComponents) {
-      if (component.types.includes("sublocality") || component.types.includes("sublocality_level_1") || component.types.includes("neighborhood")) {
-        foundBarangay = component.long_name;
-      }
-      if (component.types.includes("locality")) {
-        foundMunicipality = component.long_name;
-      }
-      if (component.types.includes("administrative_area_level_2") || component.types.includes("administrative_area_level_1")) {
-        // In the Philippines, Province is typically level 2, but sometimes level 1 depending on city independence
-        if (!foundProvince) {
-          foundProvince = component.long_name;
-        } else if (component.types.includes("administrative_area_level_2")) {
-          // Level 2 takes precedence for Province
-          foundProvince = component.long_name;
-        }
-      }
-    }
-    
-    let province = "Outside Region 4A";
-    let municipality = foundMunicipality || "Unknown";
-
-    if (foundProvince) {
-      const matchedProvince = Object.keys(REGION_4A_DATA).find(
-        p => foundProvince.toLowerCase().includes(p.toLowerCase())
-      );
-      if (matchedProvince) {
-        province = matchedProvince;
-        if (foundMunicipality) {
-          const matchedMuni = Object.keys(REGION_4A_DATA[matchedProvince as keyof typeof REGION_4A_DATA]).find(
-            m => foundMunicipality.toLowerCase().includes(m.toLowerCase())
-          );
-          if (matchedMuni) municipality = matchedMuni;
-        }
-      }
-    }
-
-    return { province, municipality, barangay: foundBarangay };
-  };
+  }, [open, schoolsToProcess]);
 
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
   const startBatchGeocode = async () => {
-    if (!window.google || !window.google.maps || !window.google.maps.places) {
-      toast({
-        title: "Google Maps Error",
-        description: "Google Maps API is not loaded yet.",
-        variant: "destructive"
-      });
-      onOpenChange(false);
-      return;
-    }
-
     setIsProcessing(true);
     
     // Initialize results array with pending status
@@ -143,131 +83,33 @@ export function BatchGeocodeReviewModal({
     }));
     setResults([...initialResults]);
 
-    const geocoder = new window.google.maps.Geocoder();
-
-    for (let i = 0; i < schoolsToProcess.length; i++) {
-      const school = schoolsToProcess[i];
-      
-      // Smart word-by-word duplication check against existing registry
-      const searchWords = school.name.toLowerCase().split(/\s+/).filter(w => w.length > 2 && !['school', 'high', 'elementary', 'national'].includes(w));
-      let bestMatch: any = null;
-      let maxMatches = 0;
-
-      for (const existing of existingSchools) {
-        const existingWords = existing.schoolName.toLowerCase().split(/\s+/);
-        let matches = 0;
-        for (const w of searchWords) {
-          if (existingWords.some((ew: string) => ew.includes(w) || w.includes(ew))) {
-            matches++;
-          }
-        }
-        if (matches > maxMatches && matches >= Math.max(1, searchWords.length * 0.5)) {
-          maxMatches = matches;
-          bestMatch = existing;
-        }
-      }
-
-      if (bestMatch) {
-        setResults(prev => prev.map((r, idx) => idx === i ? { 
-          ...r, 
-          status: "success", 
-          duplicateOf: bestMatch, 
-          foundAddress: bestMatch.municipality + ", " + bestMatch.province 
-        } : r));
-        continue; // Skip geocoding if found in local masterlist
-      }
-
-      const primaryQuery = `${school.name}, Philippines`;
-      let fallbackQuery = primaryQuery;
-      if (school.address) {
-        fallbackQuery = `${school.name}, ${school.address}, Philippines`;
-      }
-      
+    for (const [index, school] of schoolsToProcess.entries()) {
       try {
-        let geocodeResult: any = null;
-
-        const isGeneric = (result: any) => {
-          return result.types.includes("administrative_area_level_1") || 
-                 result.types.includes("administrative_area_level_2") || 
-                 result.types.includes("country") ||
-                 result.types.includes("locality");
-        };
-
-        const executeGeocode = (query: string): Promise<any> => {
-           return new Promise((resolve, reject) => {
-             geocoder.geocode({ address: query, region: "ph" }, (results, status) => {
-               if (status === "OK" && results && results.length > 0) {
-                 resolve(results[0]);
-               } else {
-                 reject(status);
-               }
-             });
-           });
-        };
-
-        let primaryRes: any = null;
-
-        try {
-           const res = await executeGeocode(primaryQuery);
-           primaryRes = res;
-           if (!isGeneric(res) || fallbackQuery === primaryQuery) {
-              geocodeResult = res;
-           }
-        } catch (err) {}
-
-        if (!geocodeResult && fallbackQuery !== primaryQuery) {
-           try {
-              const res = await executeGeocode(fallbackQuery);
-              if (!isGeneric(res) || !primaryRes) {
-                 geocodeResult = res;
-              } else {
-                 geocodeResult = primaryRes;
-              }
-           } catch (err) {
-              geocodeResult = primaryRes;
-           }
+        const result = await requestGeocodeSchoolOrThrow({ schoolName: school.name });
+        let existing = existingSchools.find(item => item.id === result.schoolId);
+        if (result.schoolId && !existing) {
+          existing = await (await apiRequest("GET", "/api/schoolRegistry/" + result.schoolId)).json();
         }
-        
-        if (!geocodeResult && primaryRes) {
-           geocodeResult = primaryRes;
-        }
-
-        if (!geocodeResult) throw new Error("Not found");
-
-        const lat = geocodeResult.geometry.location.lat();
-        const lng = geocodeResult.geometry.location.lng();
-        
-        const { province, municipality, barangay } = extractLocationComponents(geocodeResult.address_components);
-
-        setResults(prev => {
-          const next = [...prev];
-          next[i] = {
-            ...next[i],
-            status: "success",
-            foundAddress: geocodeResult.formatted_address,
-            province,
-            municipality,
-            barangay,
-            lat,
-            lng
-          };
-          return next;
-        });
-
+        setResults(previous => previous.map((row, position) => position === index ? {
+          ...row,
+          status: "success",
+          duplicateOf: existing,
+          foundAddress: result.displayName,
+          province: result.province ?? undefined,
+          municipality: result.municipality ?? undefined,
+          lat: result.latitude,
+          lng: result.longitude,
+          source: result.source,
+        } : row));
       } catch (error) {
-        setResults(prev => {
-          const next = [...prev];
-          next[i] = {
-            ...next[i],
-            status: "failed",
-            errorReason: "Could not find matching location"
-          };
-          return next;
-        });
+        setResults(previous => previous.map((row, position) => position === index ? {
+          ...row,
+          status: "failed",
+          errorReason: error instanceof Error ? error.message : "No verified pin found.",
+        } : row));
       }
-      
       // Delay to avoid hitting API rate limits too quickly
-      await delay(400);
+      if (index + 1 < schoolsToProcess.length) await delay(400);
     }
 
     setIsProcessing(false);
@@ -302,6 +144,7 @@ export function BatchGeocodeReviewModal({
             barangay: match.barangay || undefined,
             latitude: match.lat,
             longitude: match.lng,
+            source: match.source,
             schoolType: match.schoolType && match.schoolType !== "Unknown" ? match.schoolType : undefined
           };
           
@@ -325,7 +168,7 @@ export function BatchGeocodeReviewModal({
       description: `Successfully saved ${successCount} out of ${successfulMatches.length} valid schools.`,
     });
     
-    queryClient.invalidateQueries({ queryKey: ["/api/schoolRegistry"] });
+    void refreshRegistryMapping(queryClient, "school");
     onComplete();
     onOpenChange(false);
   };
@@ -341,9 +184,12 @@ export function BatchGeocodeReviewModal({
           <DialogTitle>Batch Auto-Geocode Review</DialogTitle>
           <DialogDescription>
             {isProcessing 
-              ? `Processing ${schoolsToProcess.length} schools using Google Maps...` 
+              ? `${successCount + failedCount} of ${schoolsToProcess.length} school locations checked`
               : "Review the found locations before saving."}
           </DialogDescription>
+          {isProcessing && (
+            <Progress aria-label="School locations checked" value={100 * (successCount + failedCount) / schoolsToProcess.length} className="h-2" />
+          )}
         </DialogHeader>
 
         <div className="flex gap-4 py-2 border-b">

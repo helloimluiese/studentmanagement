@@ -10,6 +10,8 @@ import {
   imports,
 } from './schema';
 
+export const PIN_SCAN_BATCH_SIZE = 25;
+
 const schoolImportSchema = z.object({
   schoolRegistry: z.array(insertSchoolRegistrySchema).min(1),
 });
@@ -43,6 +45,7 @@ const integrationPreviewResponseSchema = z.object({
 });
 
 const geocodeSchoolInputSchema = z.object({
+  registryId: z.number().int().positive().optional(),
   name: z
     .string({ required_error: "School name is required" })
     .trim()
@@ -55,6 +58,7 @@ const geocodeSchoolInputSchema = z.object({
       const trimmed = value.trim();
       return trimmed.length > 0 ? trimmed : undefined;
     }),
+  province: z.string().trim().max(255).nullable().optional(),
 });
 
 const geocodeSchoolFailureSchema = z.object({
@@ -70,6 +74,8 @@ const geocodeSchoolResponseSchema = z.object({
   source: z.enum(["Google Maps", "Nominatim", "cache", "registry", "alias", "master-directory"]),
   schoolId: z.number().optional(),
   reused: z.boolean().optional(),
+  municipality: z.string().nullable().optional(),
+  province: z.string().nullable().optional(),
 });
 
 
@@ -78,8 +84,13 @@ const studentSyncRecordSchema = z.object({
   studentNumber: z.string().trim().min(1),
   fullName: z.string().trim().min(1),
   course: z.string().trim().optional().nullable(),
-  lastSchoolName: z.string().trim().min(1),
+  lastSchoolName: z.string().optional().default(""),
   schoolRegistryId: z.number().int().positive().optional(),
+  schoolId: z.string().trim().max(255).optional().nullable(),
+  schoolMunicipality: z.string().trim().max(255).optional().nullable(),
+  schoolProvince: z.string().trim().max(255).optional().nullable(),
+  region: z.string().trim().max(100).optional().nullable(),
+  barangayCode: z.string().trim().max(20).optional().nullable(),
   lastSchoolType: z.string().trim().optional().nullable(),
   studentType: z.string().trim().optional().nullable(),
   municipality: z.string().trim().optional().nullable(),
@@ -342,6 +353,21 @@ export const api = {
     },
   },
   gis: {
+    scanPins: {
+      method: 'POST' as const,
+      path: '/api/admin/gis/scan-pins' as const,
+      input: z.object({
+        dimension: z.enum(["school", "barangay"]),
+        ids: z.array(z.number().int().positive()).min(1).max(PIN_SCAN_BATCH_SIZE),
+      }),
+      responses: {
+        200: z.array(z.object({
+          id: z.number().int().positive(),
+          status: z.enum(["saved", "already_pinned", "unavailable", "error"]),
+        })),
+        400: errorSchemas.validation,
+      },
+    },
     mapData: {
       method: 'GET' as const,
       path: '/api/gis/map-data' as const,
@@ -363,7 +389,10 @@ export const api = {
       method: 'GET' as const,
       path: '/api/students/processed' as const,
       responses: {
-        200: z.array(z.custom<typeof studentsProcessed.$inferSelect>()),
+        200: z.array(z.custom<typeof studentsProcessed.$inferSelect & {
+          resolvedSchoolRegistryId: number | null;
+          resolvedBarangayRegistryId: number | null;
+        }>()),
       },
     },
     batchDeleteStudents: {

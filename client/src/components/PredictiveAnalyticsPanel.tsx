@@ -9,8 +9,10 @@ import {
   CartesianGrid,
   Cell,
 } from "recharts";
+import { useReducedMotion } from "framer-motion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PageSkeleton, PageState } from "@/components/ui/workspace-page";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -27,7 +29,6 @@ import {
   ShieldCheck,
   Target,
   RefreshCw,
-  Loader2,
   MapPin,
   Cpu,
 } from "lucide-react";
@@ -95,12 +96,13 @@ interface MlInsights {
 export function PredictiveAnalyticsPanel({
   onSelectSchoolOnMap,
 }: {
-  onSelectSchoolOnMap: (schoolId: number) => void;
+  onSelectSchoolOnMap?: (schoolId: number) => void;
 }) {
-  const { data, isLoading, isFetching, refetch } = useQuery<MlInsights>({
+  const reduceMotion = useReducedMotion();
+  const { data, isLoading, isFetching, refetch, isError } = useQuery<MlInsights>({
     queryKey: ["/api/analytics/ml-insights"],
-    queryFn: async () => {
-      const res = await fetch("/api/analytics/ml-insights", { credentials: "include" });
+    queryFn: async ({ signal }) => {
+      const res = await fetch("/api/analytics/ml-insights", { credentials: "include", signal });
       if (!res.ok) throw new Error("Failed to load ML insights");
       return res.json();
     },
@@ -112,23 +114,8 @@ export function PredictiveAnalyticsPanel({
     void refetch();
   };
 
-  if (isLoading) {
-    return (
-      <Card className="rounded-2xl border-border/60 bg-card/80 p-12 shadow-sm">
-        <div className="flex flex-col items-center justify-center gap-3 text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-          <p className="text-sm font-semibold text-foreground">
-            Running Python scikit-learn Models (Ridge · KMeans · RandomForest)...
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Training on live student cohorts and spatial feeder coordinates
-          </p>
-        </div>
-      </Card>
-    );
-  }
-
-  if (!data) return null;
+  if (isLoading) return <PageSkeleton label="Loading enrollment forecasts" layout="analytics" />;
+  if (isError || !data) return <PageState title="Could not load forecasts" onRetry={() => void refetch()} />;
 
   const isPythonLive = data.engine === "python-fastapi-sklearn";
 
@@ -143,7 +130,7 @@ export function PredictiveAnalyticsPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-bold text-foreground">
-                Predictive Enrollment &amp; Retention ML Engine
+                Enrollment and retention forecasts
               </h3>
               <Badge
                 variant="outline"
@@ -156,7 +143,7 @@ export function PredictiveAnalyticsPanel({
               >
                 {isPythonLive
                   ? "Python FastAPI · scikit-learn Active"
-                  : "Statistical Fallback Mode"}
+                  : "Statistical estimates"}
               </Badge>
               <Badge variant="secondary" className="text-[10px] font-mono">
                 N = {data.sampleSize.toLocaleString()} records
@@ -184,7 +171,7 @@ export function PredictiveAnalyticsPanel({
 
       {/* Top Forecast KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm">
+        <Card className="rounded-lg border-border bg-card p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               Next-SY Forecast
@@ -200,7 +187,7 @@ export function PredictiveAnalyticsPanel({
           </p>
         </Card>
 
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm">
+        <Card className="rounded-lg border-border bg-card p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               Top Surge Program
@@ -215,7 +202,7 @@ export function PredictiveAnalyticsPanel({
           </p>
         </Card>
 
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm">
+        <Card className="rounded-lg border-border bg-card p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               Retention Watchlist
@@ -230,7 +217,7 @@ export function PredictiveAnalyticsPanel({
           </p>
         </Card>
 
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm">
+        <Card className="rounded-lg border-border bg-card p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               #1 Recruitment Hub
@@ -249,7 +236,7 @@ export function PredictiveAnalyticsPanel({
 
       {/* Charts Row: Program Forecast vs Random Forest Feature Importances */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card className="rounded-2xl border-border/60 bg-card/80 shadow-sm">
+        <Card className="rounded-lg border-border bg-card shadow-sm">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-bold">
               Program Enrollment Forecast (Current vs. Next SY)
@@ -263,6 +250,7 @@ export function PredictiveAnalyticsPanel({
               <BarChart
                 data={data.programForecasts.slice(0, 10)}
                 margin={{ top: 8, right: 12, left: 0, bottom: 24 }}
+                accessibilityLayer
               >
                 <CartesianGrid strokeDasharray="3 3" vertical={false} opacity={0.2} />
                 <XAxis
@@ -274,60 +262,68 @@ export function PredictiveAnalyticsPanel({
                 />
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="currentCount" name="Current SY" fill="#64748b" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="currentCount" name="Current SY" fill="hsl(var(--chart-2))" radius={[4, 4, 0, 0]}
+                  isAnimationActive={!reduceMotion} animationDuration={420} />
                 <Bar
                   dataKey="projectedCount"
                   name="Projected Next SY"
-                  fill="#10b981"
+                  fill="hsl(var(--chart-1))"
                   radius={[4, 4, 0, 0]}
+                  isAnimationActive={!reduceMotion}
+                  animationBegin={60}
+                  animationDuration={420}
                 />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
         </Card>
 
-        <Card className="rounded-2xl border-border/60 bg-card/80 shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-bold">
-              Pull-Out / No-Show Risk Drivers (Feature Importance)
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Relative weight of enrollment &amp; geographic factors driving NOE / Pull-Out risk
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={data.retention.featureImportances}
-                layout="vertical"
-                margin={{ top: 6, right: 20, left: 30, bottom: 6 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} opacity={0.2} />
-                <XAxis type="number" unit="%" tick={{ fontSize: 11 }} />
-                <YAxis
-                  dataKey="factor"
-                  type="category"
-                  width={175}
-                  tick={{ fontSize: 10 }}
-                />
-                <Tooltip formatter={(val: any) => `${val}%`} />
-                <Bar dataKey="importancePercent" name="Importance" radius={[0, 6, 6, 0]} barSize={20}>
-                  {data.retention.featureImportances.map((_, index) => (
-                    <Cell
-                      key={index}
-                      fill={index === 0 ? "#e11d48" : index === 1 ? "#f59e0b" : "#3b82f6"}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+        {isPythonLive && data.retention.featureImportances.length > 0 && (
+          <Card className="rounded-lg border-border bg-card shadow-sm">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold">
+                Pull-Out / No-Show Risk Drivers (Feature Importance)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Relative weight of enrollment &amp; geographic factors driving NOE / Pull-Out risk
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={data.retention.featureImportances}
+                  layout="vertical"
+                  margin={{ top: 6, right: 20, left: 30, bottom: 6 }}
+                  accessibilityLayer
+                >
+                  <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} opacity={0.2} />
+                  <XAxis type="number" unit="%" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    dataKey="factor"
+                    type="category"
+                    width={175}
+                    tick={{ fontSize: 10 }}
+                  />
+                  <Tooltip formatter={(val: any) => `${val}%`} />
+                  <Bar dataKey="importancePercent" name="Importance" radius={[0, 6, 6, 0]} barSize={20}
+                    isAnimationActive={!reduceMotion} animationDuration={420}>
+                    {data.retention.featureImportances.map((_, index) => (
+                      <Cell
+                        key={index}
+                        fill={index === 0 ? "hsl(var(--chart-1))" : index === 1 ? "hsl(var(--chart-4))" : "hsl(var(--chart-2))"}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {/* Tables Row: Program Forecast CI Table + KMeans Feeder Recruitment Recommendations */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card className="rounded-2xl border-border/60 bg-card/80 shadow-sm overflow-hidden">
+        <Card className="rounded-lg border-border bg-card shadow-sm overflow-hidden">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-bold">
               Program Projections &amp; 95% Prediction Intervals
@@ -388,7 +384,7 @@ export function PredictiveAnalyticsPanel({
           </div>
         </Card>
 
-        <Card className="rounded-2xl border-border/60 bg-card/80 shadow-sm overflow-hidden">
+        <Card className="rounded-lg border-border bg-card shadow-sm overflow-hidden">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-bold flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-amber-500" />
@@ -412,8 +408,8 @@ export function PredictiveAnalyticsPanel({
                 {data.feederRecommendations.map((f) => (
                   <TableRow
                     key={f.schoolId}
-                    className="cursor-pointer hover:bg-muted/50"
-                    onClick={() => onSelectSchoolOnMap(f.schoolId)}
+                    className={onSelectSchoolOnMap ? "cursor-pointer hover:bg-muted/50" : undefined}
+                    onClick={onSelectSchoolOnMap ? () => onSelectSchoolOnMap(f.schoolId) : undefined}
                   >
                     <TableCell className="text-xs">
                       <div className="font-semibold text-foreground flex items-center gap-1">

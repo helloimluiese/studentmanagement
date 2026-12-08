@@ -10,23 +10,22 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Edit, Trash2, UserPlus, ShieldAlert, Eye, EyeOff } from "lucide-react";
+import { Edit, Trash2, UserPlus, Eye, EyeOff } from "lucide-react";
 import type { User } from "@shared/schema";
+import { defaultStaffPages, staffPageLabels, staffPages, type StaffPage } from "@shared/staffAccess";
+
+type Account = Pick<User, "id" | "username" | "role" | "staffPages" | "isActive" | "createdAt">;
+const initialForm = { username: "", password: "", role: "staff", isActive: true, staffPages: [...defaultStaffPages] };
 
 export function AdminAccountsSettings() {
   const { toast } = useToast();
   const [isAddOpen, setIsAddOpen] = useState(false);
-  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [editingUser, setEditingUser] = useState<Account | null>(null);
   const [showPassword, setShowPassword] = useState(false);
 
-  const [formData, setFormData] = useState({
-    username: "",
-    password: "",
-    role: "staff",
-    isActive: true,
-  });
+  const [formData, setFormData] = useState(initialForm);
 
-  const { data: users, isLoading, isError, error } = useQuery<User[]>({
+  const { data: users, isLoading, isError, refetch } = useQuery<Account[]>({
     queryKey: ["/api/users"],
   });
 
@@ -76,7 +75,7 @@ export function AdminAccountsSettings() {
   });
 
   const resetForm = () => {
-    setFormData({ username: "", password: "", role: "staff", isActive: true });
+    setFormData(initialForm);
   };
 
   const handleSave = () => {
@@ -86,7 +85,8 @@ export function AdminAccountsSettings() {
     }
     
     if (editingUser) {
-      const updates: any = { role: formData.role, isActive: formData.isActive };
+      const updates: Partial<typeof formData> = { role: formData.role, isActive: formData.isActive,
+        ...(formData.role === "staff" ? { staffPages: formData.staffPages } : {}) };
       if (formData.password) updates.password = formData.password;
       updateMutation.mutate({ id: editingUser.id, updates });
     } else {
@@ -98,29 +98,30 @@ export function AdminAccountsSettings() {
     }
   };
 
-  const openEdit = (user: User) => {
+  const openEdit = (user: Account) => {
     setEditingUser(user);
     setFormData({
       username: user.username,
       password: "", // don't show existing password
       role: user.role,
       isActive: user.isActive,
+      staffPages: [...(user.staffPages ?? defaultStaffPages)],
     });
+  };
+  const changePage = (page: StaffPage, checked: boolean) => {
+    setFormData(current => ({ ...current, staffPages: checked
+      ? [...new Set([...current.staffPages, page])] : current.staffPages.filter(id => id !== page) }));
   };
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-lg font-semibold">Head & Staff Accounts</h3>
-          <p className="text-sm text-slate-500">Manage staff access and account status.</p>
-        </div>
+    <div className="max-w-4xl space-y-4">
+      <div className="flex justify-end">
         <Button onClick={() => { resetForm(); setIsAddOpen(true); }} className="gap-2">
-          <UserPlus className="h-4 w-4" /> Add Staff
+          <UserPlus className="h-4 w-4" /> Add account
         </Button>
       </div>
 
-      <div className="rounded-md border bg-white">
+      <div className="rounded-md border bg-card">
         <Table>
           <TableHeader>
             <TableRow>
@@ -136,7 +137,8 @@ export function AdminAccountsSettings() {
               <TableRow><TableCell colSpan={5} className="text-center py-8">Loading accounts...</TableCell></TableRow>
             ) : isError || !users ? (
               <TableRow><TableCell colSpan={5} className="text-center py-8 text-rose-500">
-                Failed to load accounts. You may need to refresh the page or log in again.
+                <p>Could not load accounts.</p>
+                <Button className="mt-2" variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button>
               </TableCell></TableRow>
             ) : users.length === 0 ? (
               <TableRow><TableCell colSpan={5} className="text-center py-8">No accounts found</TableCell></TableRow>
@@ -145,9 +147,10 @@ export function AdminAccountsSettings() {
                 <TableRow key={user.id}>
                   <TableCell className="font-medium">{user.username}</TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={user.role === "admin" ? "bg-violet-50 text-violet-700" : ""}>
-                      {user.role === "admin" ? "Head" : user.role === "staff" ? "Staff" : "User"}
+                    <Badge variant="outline" className={user.role === "admin" ? "font-semibold" : ""}>
+                      {user.role === "admin" ? "Administrator" : user.role === "staff" ? "Staff" : "User"}
                     </Badge>
+                    {user.role === "staff" && <p className="mt-1 text-xs text-muted-foreground">{(user.staffPages ?? defaultStaffPages).length} pages enabled</p>}
                   </TableCell>
                   <TableCell>
                     {user.isActive ? (
@@ -161,7 +164,7 @@ export function AdminAccountsSettings() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">
-                      <Button variant="ghost" size="icon" onClick={() => openEdit(user)} title="Edit user">
+                      <Button variant="ghost" size="icon" onClick={() => openEdit(user)} title="Edit user" aria-label={`Edit account ${user.username}`}>
                         <Edit className="h-4 w-4 text-slate-500" />
                       </Button>
                       <Button 
@@ -256,6 +259,20 @@ export function AdminAccountsSettings() {
                 </div>
               </div>
             </div>
+            {formData.role === "staff" && (
+              <fieldset className="rounded-xl border bg-muted/25 px-3 pb-3">
+                <legend className="px-1 text-sm font-semibold">Page access</legend>
+                <div className="mt-1 grid gap-1 sm:grid-cols-2">
+                  {staffPages.map(page => (
+                    <label key={page} className="flex min-h-10 items-center justify-between gap-2 rounded-lg px-2 text-sm hover:bg-muted">
+                      {staffPageLabels[page]}
+                      <Switch checked={formData.staffPages.includes(page)} onCheckedChange={checked => changePage(page, checked)} />
+                    </label>
+                  ))}
+                </div>
+                {formData.staffPages.length === 0 && <p className="mt-2 px-2 text-xs text-muted-foreground">This account will have no workspace pages.</p>}
+              </fieldset>
+            )}
           </div>
 
           <DialogFooter>

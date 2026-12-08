@@ -1,13 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
-import { and, eq, isNull, ne } from "drizzle-orm";
-import { hasCoordinates, normalizeMunicipality, normalizeSchoolName } from "@shared/schoolRegistry";
+import { normalizeMunicipality, normalizeSchoolName } from "@shared/schoolRegistry";
 import { cleanRawText, computeTypoSimilarity, phPhoneticKey } from "@shared/textNormalization";
-import { schoolAliases, studentsProcessed, type InsertSchoolRegistry, type SchoolRegistry } from "@shared/schema";
-import { storage } from "./storage";
-import { getDb } from "./db";
-import { enterpriseCache } from "./cache";
 
 interface RawCairRecord {
   id: string;
@@ -153,6 +148,7 @@ const LAGUNA_PROVINCES = new Set(["laguna", "cavite", "batangas", "rizal", "quez
 
 interface CairIndex {
   all: IndexedCairSchool[];
+  byId: Map<string, IndexedCairSchool>;
   byNormName: Map<string, IndexedCairSchool[]>;
   byToken: Map<string, IndexedCairSchool[]>;
   byAcronym: Map<string, IndexedCairSchool[]>;
@@ -169,7 +165,7 @@ export function getCairIndex(): CairIndex {
 
   const filePath = getCairCatalogPath();
   if (!fs.existsSync(filePath)) {
-    cachedIndex = { all: [], byNormName: new Map(), byToken: new Map(), byAcronym: new Map() };
+    cachedIndex = { all: [], byId: new Map(), byNormName: new Map(), byToken: new Map(), byAcronym: new Map() };
     return cachedIndex;
   }
 
@@ -177,6 +173,7 @@ export function getCairIndex(): CairIndex {
   const rawList = JSON.parse(zlib.gunzipSync(compressed).toString("utf-8")) as RawCairRecord[];
 
   const all: IndexedCairSchool[] = [];
+  const byId = new Map<string, IndexedCairSchool>();
   const byNormName = new Map<string, IndexedCairSchool[]>();
   const byToken = new Map<string, IndexedCairSchool[]>();
   const byAcronym = new Map<string, IndexedCairSchool[]>();
@@ -198,6 +195,7 @@ export function getCairIndex(): CairIndex {
       normProv: normalizeMunicipality(r.p),
     };
     all.push(entry);
+    byId.set(r.id.toUpperCase(), entry);
 
     const exactBucket = byNormName.get(normName);
     if (exactBucket) exactBucket.push(entry);
@@ -219,7 +217,7 @@ export function getCairIndex(): CairIndex {
     }
   }
 
-  cachedIndex = { all, byNormName, byToken, byAcronym };
+  cachedIndex = { all, byId, byNormName, byToken, byAcronym };
   return cachedIndex;
 }
 
@@ -726,156 +724,4 @@ export function analyzeCairCandidates(
   }
 
   return { status: "suggested_review", best: bestOpt, alternatives: alts };
-}
-
-// In-flight deduplication lock so concurrent imports don't insert duplicate school rows
-const inflightRegistrations = new Map<string, Promise<SchoolRegistry>>();
-
-/**
- * Finds a school in the CAIR PH dataset and automatically registers it in `school_registry`
- * (and optionally records an alias if the student's raw text differed from the canonical name).
- */
-export async function resolveAndRegisterFromCair(
-  rawSchoolName: string,
-  ctx?: CairLookupContext,
-): Promise<SchoolRegistry | null> {
-  const found = findSchoolInCairCatalog(rawSchoolName, ctx);
-  if (!found) return null;
-
-  const { entry } = found;
-  const lockKey = entry.id || `${entry.normName}|${entry.normMuni}`;
-  const pending = inflightRegistrations.get(lockKey);
-  if (pending) return pending;
-
-  const task = (async (): Promise<SchoolRegistry> => {
-    const db = getDb();
-    const existingList = await storage.listSchoolRegistry();
-
-    // Reuse existing school if same schoolId or same normalized name + municipality already exists
-    const existing = existingList.find(
-      (s) =>
-        !s.deletedAt &&
-        ((entry.id && s.schoolId === entry.id) ||
-          (normalizeSchoolName(s.schoolName) === entry.normName &&
-            normalizeMunicipality(s.municipality) === entry.normMuni)),
-    );
-
-    let registered: SchoolRegistry;
-    if (existing) {
-      registered = existing;
-    } else {
-      const insertPayload: InsertSchoolRegistry = {
-        schoolId: entry.id,
-        schoolName: entry.n,
-        normalizedSchoolName: entry.normName,
-        schoolType: entry.t,
-        sector: entry.s,
-        barangay: entry.b || null,
-        municipality: entry.m || entry.p || "Philippines",
-        province: entry.p || entry.m || "Philippines",
-        address: entry.a || null,
-        latitude: entry.lat,
-        longitude: entry.lng,
-        source: "CAIR PH Unified Coordinates",
-        isActive: true,
-      };
-      registered = await storage.createSchoolRegistry(insertPayload);
-      enterpriseCache.invalidate("schools:");
-      enterpriseCache.invalidate("gis:");
-    }
-
-    // Save alias if student wrote a shorthand/variant (e.g. "Binan Integrated" -> "Biñan Integrated National High School")
-    const rawNorm = normalizeSchoolName(rawSchoolName);
-    if (rawNorm && rawNorm !== entry.normName) {
-      const existingAlias = await db
-        .select()
-        .from(schoolAliases)
-        .where(eq(schoolAliases.normalizedAlias, rawNorm))
-        .limit(1);
-      if (existingAlias.length === 0) {
-        await db
-          .insert(schoolAliases)
-          .values({
-            schoolRegistryId: registered.id,
-            aliasName: rawSchoolName.trim(),
-            normalizedAlias: rawNorm,
-          })
-          .catch(() => {});
-      }
-    }
-
-    return registered;
-  })();
-
-  inflightRegistrations.set(lockKey, task);
-  try {
-    return await task;
-  } finally {
-    inflightRegistrations.delete(lockKey);
-  }
-}
-
-/**
- * Automatically checks any existing unmapped students in `students_processed`
- * against the existing registry + 25,562-school CAIR PH dataset and links them.
- */
-export async function backfillUnmappedStudentsFromCair(): Promise<{
-  checkedGroups: number;
-  resolvedStudents: number;
-}> {
-  const db = getDb();
-  const unmapped = await db
-    .select()
-    .from(studentsProcessed)
-    .where(
-      and(
-        isNull(studentsProcessed.schoolRegistryId),
-        ne(studentsProcessed.enrollmentStatus, "Archived"),
-      ),
-    );
-
-  if (unmapped.length === 0) return { checkedGroups: 0, resolvedStudents: 0 };
-
-  // Group unmapped students by (rawSchoolName + municipality) so each school is resolved only once
-  const groups = new Map<string, typeof unmapped>();
-  for (const s of unmapped) {
-    const rawName = (s.previousSchool || s.lastSchoolName || "").trim();
-    if (!rawName || rawName === "Unknown") continue;
-    const key = `${rawName.toLowerCase()}|${(s.municipality || "").toLowerCase()}`;
-    const list = groups.get(key);
-    if (list) list.push(s);
-    else groups.set(key, [s]);
-  }
-
-  let resolvedStudents = 0;
-  for (const [, studentsInGroup] of Array.from(groups.entries())) {
-    const sample = studentsInGroup[0];
-    const rawName = (sample.previousSchool || sample.lastSchoolName || "").trim();
-    const matched = await resolveAndRegisterFromCair(rawName, {
-      municipality: sample.municipality,
-      province: sample.province,
-      studentType: sample.strand || sample.admissionType,
-    });
-
-    if (matched && hasCoordinates(matched)) {
-      for (const st of studentsInGroup) {
-        await db
-          .update(studentsProcessed)
-          .set({
-            schoolRegistryId: matched.id,
-            lastSchoolType: st.lastSchoolType || matched.schoolType || null,
-            mappingStatus: "mapped",
-          })
-          .where(eq(studentsProcessed.id, st.id));
-        resolvedStudents += 1;
-      }
-    }
-  }
-
-  if (resolvedStudents > 0) {
-    enterpriseCache.invalidate("gis:");
-    enterpriseCache.invalidate("schools:");
-  }
-
-  return { checkedGroups: groups.size, resolvedStudents };
 }

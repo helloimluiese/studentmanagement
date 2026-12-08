@@ -72,7 +72,8 @@ const SCHOOL_ABBREVIATIONS: Array<[RegExp, string]> = [
 export function normalizeSchoolName(name: string): string {
   if (!name) return "";
 
-  let normalized = cleanRawText(name).toLowerCase();
+  const undotted = name.replace(/\b(?:[a-z]\.){2,}[a-z]?/gi, abbreviation => abbreviation.replace(/\./g, ""));
+  let normalized = cleanRawText(undotted).toLowerCase();
 
   // Apply common school, title & DepEd abbreviations (after punctuation cleanup)
   for (const [regex, replacement] of SCHOOL_ABBREVIATIONS) {
@@ -89,6 +90,7 @@ export function normalizeSchoolName(name: string): string {
     .replace(/\bnationalhigh\b/g, "national high")
     .replace(/\bnatoinal\b/g, "national")
     .replace(/\bcoleges?\b/g, "college")
+    .replace(/\bcollges?\b/g, "college")
     .replace(/\bcolleges\b/g, "college")
     .replace(/\buniverist(y|ies)\b/g, "university")
     .replace(/\bunivesit(y|ies)\b/g, "university")
@@ -123,8 +125,11 @@ export function hasCoordinates<
   return (
     typeof record.latitude === "number" &&
     Number.isFinite(record.latitude) &&
+    Math.abs(record.latitude) <= 90 &&
     typeof record.longitude === "number" &&
-    Number.isFinite(record.longitude)
+    Number.isFinite(record.longitude) &&
+    Math.abs(record.longitude) <= 180 &&
+    (record.latitude !== 0 || record.longitude !== 0)
   );
 }
 

@@ -1,46 +1,21 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area, CartesianGrid, Legend, Label as RechartsLabel } from 'recharts';
-import {
-  Activity,
-  AlertCircle,
-  Archive,
-  ArrowRightLeft,
-  CheckCircle2,
-  ClipboardList,
-  Clock3,
-  CloudOff,
-  Database,
-  Download,
-  Edit,
-  Eye,
-  GitBranch,
-  GraduationCap,
-  LayoutDashboard,
-  ListChecks,
-  MapPinned,
-  Settings2,
-  ShieldCheck,
-  Trash2,
-  UserCircle2,
-  Users,
-  UserMinus,
-  MapPin,
-  ChevronLeft,
-  ChevronRight,
-  Target, Building2, Folder, RotateCcw, Loader2, Layers, Sparkles
-} from "lucide-react";
+import { useSearch } from "wouter";
+import { OperationsOverview } from "./OperationsOverview";
+import { SavedLocationAliases } from "./SavedLocationAliases";
+import { Link } from "wouter";
+import { PageHeader, PageSkeleton, PageState } from "@/components/ui/workspace-page";
+import { AlertCircle, Archive, CheckCircle2, ChevronLeft, Columns3, Download, Edit, Ellipsis, Eye, ListFilter, Loader2, MapPin, RotateCcw, Sparkles, Trash2, UserMinus } from "lucide-react";
 import { UnmappedSmartMapperModal } from "./UnmappedSmartMapperModal";
 import type { Import, SchoolRegistry as School, StudentProcessed } from "@shared/schema";
 import { hasCoordinates } from "@shared/schoolRegistry";
 import { GEO_BOUNDS, isStudentActive } from "@shared/constants";
-import { ALL_PROGRAM_FILTER, getFullCatalog, setDynamicCatalog, normalizeStudentProgramValue, recognizeProgram, getDepartmentColor, getPinColorByProgram, isStudentActiveForProgramGis } from "@shared/programIntelligence";
-import { formatAdmissionLabel, parseStudentNumberTag } from "@/lib/adminPortalUtils";
+import { ALL_PROGRAM_FILTER, getFullCatalog, setDynamicCatalog, normalizeStudentProgramValue, recognizeProgram } from "@shared/programIntelligence";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -50,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -59,7 +35,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table,
   TableBody,
@@ -71,24 +46,53 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { TableToolbar } from "@/components/ui/table-toolbar";
 import { cn } from "@/lib/utils";
-import { SchoolMatchingQueue } from "./SchoolMatchingQueue";
+import { EntityResolutionReview, type UnmappedFilter } from "./EntityResolutionReview";
+import { resolutionReviewQueryKey } from "@/lib/gisRegistry";
 import { DepartmentManagementWorkspace } from "./DepartmentManagementWorkspace";
 import { useAuth } from "@/hooks/use-auth";
-import { AccountMenu } from "./AccountMenu";
 import { ThemeToggle } from "./ThemeToggle";
 import { AdminAccountsSettings } from "./AdminAccountsSettings";
 import { AdminThemeSettings } from "./AdminThemeSettings";
 import { AdminScholarManagement } from "./AdminScholarManagement";
 import { AdminBarangayRegistry } from "./AdminBarangayRegistry";
 
-export type AdminPortalSection = "overview" | "students" | "scholars" | "feed" | "queue" | "registry" | "import-logs" | "targets" | "settings" | "archives";
+export type AdminPortalSection = "overview" | "students" | "scholars" | "feed" | "queue" | "registry" | "import-logs" | "data" | "unmapped" | "targets" | "settings" | "archives" | "aliases";
+type PortalStudent = StudentProcessed & { resolvedSchoolRegistryId?: number | null; resolvedBarangayRegistryId?: number | null };
+const studentColumns = [
+  { id: "college", label: "College / department" },
+  { id: "program", label: "Program" },
+  { id: "track", label: "Track" },
+  { id: "year", label: "Year level" },
+  { id: "school", label: "Last school attended" },
+  { id: "municipality", label: "Residence municipality" },
+  { id: "status", label: "Status" },
+  { id: "date", label: "Enrollment date" },
+] as const;
+type StudentColumn = (typeof studentColumns)[number]["id"];
+const studentColumnKey = "trimex-gis-core:student-table-columns";
+const defaultStudentColumns: StudentColumn[] = ["program", "status"];
+
+function getStudentColumns(): StudentColumn[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(studentColumnKey) ?? "null");
+    if (Array.isArray(stored)) return studentColumns.filter(column => stored.includes(column.id)).map(column => column.id);
+  } catch {
+    // The default columns are still available when storage is unavailable.
+  }
+  return defaultStudentColumns;
+}
 
 export interface AdminPortalWorkspaceProps {
   section: AdminPortalSection;
-  onSectionChange: (section: AdminPortalSection) => void;
+  onSectionChange: (section: AdminPortalSection, subsection?: string) => void;
+  subsection?: string;
+  overviewUnavailable?: boolean;
+  retryOverview?: () => void;
+  retryStudents?: () => void;
   schools: School[];
-  processedStudents: StudentProcessed[];
+  processedStudents: PortalStudent[];
   studentDataMessage?: string;
+  studentsLoading?: boolean;
   gisOverview?: {
     totalStudentsSynced: number;
     freshmenCount: number;
@@ -97,17 +101,15 @@ export interface AdminPortalWorkspaceProps {
     unmappedSchools: number;
   } | null;
   importLogs: Import[];
-  schoolsLoading: boolean;
+  importLogsLoading?: boolean;
+  retryImportLogs?: () => void;
   schoolsUpdatedAt: number;
   duplicateIds: Set<number>;
   renderGisWorkspaceSettings?: () => ReactNode;
+  renderPersonalization?: () => ReactNode;
   renderIntegrationControls?: () => ReactNode;
   renderSchoolRegistry: () => ReactNode;
-  onAddSchool: () => void;
   onEditSchool: (school: School) => void;
-  onGeolocateSchool: (school: School) => void;
-  onDeleteSchool: (school: School) => void;
-  onRemoveDuplicate: (school: School) => void;
 }
 
 type StudentEditDraft = {
@@ -123,19 +125,6 @@ type StudentEditDraft = {
   enrollmentDate: string;
 };
 
-function sectionTabs(queueCount: number): { value: AdminPortalSection; label: string; short: string; icon: ReactNode }[] {
-  return [
-    { value: "overview", label: "Overview", short: "Overview", icon: <LayoutDashboard className="h-4 w-4" /> },
-    { value: "students", label: "Students", short: "Students", icon: <Users className="h-4 w-4" /> },
-    { value: "scholars", label: "Scholar Management", short: "Scholars", icon: <GraduationCap className="h-4 w-4" /> },
-    { value: "registry", label: "School Registry", short: "Registry", icon: <Database className="h-4 w-4" /> },
-    { value: "import-logs", label: "Import Logs", short: "Logs", icon: <ClipboardList className="h-4 w-4" /> },
-    { value: "targets", label: "Dept Management", short: "Depts", icon: <Building2 className="h-4 w-4" /> },
-    { value: "archives", label: "Archives", short: "Archives", icon: <Archive className="h-4 w-4" /> },
-    { value: "settings", label: "Settings", short: "Settings", icon: <Settings2 className="h-4 w-4" /> },
-  ];
-}
-
 function formatSyncTime(ts: number): string {
   if (!ts) return "—";
   return new Date(ts).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
@@ -144,35 +133,53 @@ function formatSyncTime(ts: number): string {
 export function AdminPortalWorkspace({
   section,
   onSectionChange,
+  subsection,
+  overviewUnavailable,
+  retryOverview,
+  retryStudents,
   schools,
   processedStudents,
   studentDataMessage,
+  studentsLoading,
   gisOverview,
   importLogs,
-  schoolsLoading,
+  importLogsLoading,
+  retryImportLogs,
   schoolsUpdatedAt,
   duplicateIds,
   renderGisWorkspaceSettings,
+  renderPersonalization,
   renderIntegrationControls,
   renderSchoolRegistry,
-  onAddSchool,
   onEditSchool,
-  onGeolocateSchool,
-  onDeleteSchool,
-  onRemoveDuplicate,
 }: AdminPortalWorkspaceProps) {
-  const [settingsPanel, setSettingsPanel] = useState<"integrations" | "map" | "admins" | "themes">("integrations");
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [studentsTab, setStudentsTab] = useState<"directory" | "feed">("directory");
+  const settingsPanel = subsection ?? "map";
+  const dataTab = subsection ?? "sources";
+  const registryTab = subsection ?? "schools";
+  const reviewParams = new URLSearchParams(useSearch());
+  const reviewLocation = reviewParams.get("location");
+  const reviewIssue = reviewParams.get("issue");
+  const [barangayEditId, setBarangayEditId] = useState<number>();
+  const [initialReviewDimension, setInitialReviewDimension] = useState<"school" | "barangay">("school");
+  const [initialReviewSearch, setInitialReviewSearch] = useState("");
+  const [initialReviewIssue, setInitialReviewIssue] = useState<UnmappedFilter>("match");
   const { toast } = useToast();
   const { user } = useAuth();
-  const isStaff = user?.role === "staff";
+  const isStaff = user?.role !== "admin";
+  const canMarkDropped = user?.role === "admin" || user?.role === "staff";
 
   const [feedSearch, setFeedSearch] = useState("");
   const [feedSelected, setFeedSelected] = useState<Set<number>>(new Set());
   const [isDeletingFeed, setIsDeletingFeed] = useState(false);
 
   const [studentSearch, setStudentSearch] = useState("");
+  const [showStudentFilters, setShowStudentFilters] = useState(false);
+  const [shownStudentColumns, setShownStudentColumns] = useState(getStudentColumns);
+  const visibleStudentColumns = studentColumns.filter(column => shownStudentColumns.includes(column.id));
+  const saveStudentColumns = (columns: StudentColumn[]) => {
+    setShownStudentColumns(columns);
+    try { localStorage.setItem(studentColumnKey, JSON.stringify(columns)); } catch { /* Keep the current view. */ }
+  };
   const [studentSelected, setStudentSelected] = useState<Set<number>>(new Set());
   const [studentCollegeFilter, setStudentCollegeFilter] = useState(ALL_PROGRAM_FILTER);
   const [studentProgramFilter, setStudentProgramFilter] = useState(ALL_PROGRAM_FILTER);
@@ -182,14 +189,14 @@ export function AdminPortalWorkspace({
   const [studentStatusFilter, setStudentStatusFilter] = useState(ALL_PROGRAM_FILTER);
   const [studentMappingFilter, setStudentMappingFilter] = useState(ALL_PROGRAM_FILTER);
   const [studentSort, setStudentSort] = useState("Newest");
+  const activeStudentFilters = [studentCollegeFilter, studentProgramFilter, studentTrackFilter, studentYearFilter,
+    studentMunicipalityFilter, studentStatusFilter, studentMappingFilter].filter(value => value !== ALL_PROGRAM_FILTER).length;
   const [studentPage, setStudentPage] = useState(1);
   const [isStudentBulkAction, setIsStudentBulkAction] = useState(false);
   const [viewingStudent, setViewingStudent] = useState<StudentProcessed | null>(null);
   const [editingStudent, setEditingStudent] = useState<StudentProcessed | null>(null);
   const [studentEditDraft, setStudentEditDraft] = useState<StudentEditDraft | null>(null);
-
-  const [queueSearch, setQueueSearch] = useState("");
-  const [queueSelected, setQueueSelected] = useState<Set<number>>(new Set());
+  const [savingStudent, setSavingStudent] = useState(false);
 
   const [logsSearch, setLogsSearch] = useState("");
   const [logsSelected, setLogsSelected] = useState<Set<number>>(new Set());
@@ -202,6 +209,12 @@ export function AdminPortalWorkspace({
   const openSmartMapper = (schoolName?: string | null) => {
     setSmartMapperFocusSchool(schoolName?.trim() || null);
     setSmartMapperOpen(true);
+  };
+  const openSchoolReview = (name = "", issue: UnmappedFilter = "match") => {
+    setInitialReviewDimension("school");
+    setInitialReviewSearch(name.slice(0, 120));
+    setInitialReviewIssue(issue);
+    onSectionChange("unmapped");
   };
 
   const [passwordPrompt, setPasswordPrompt] = useState<{
@@ -357,7 +370,6 @@ export function AdminPortalWorkspace({
   }
 
   const { data: departments = [] } = useQuery<any[]>({ queryKey: ["/api/departments"] });
-  const { data: studentsRaw } = useQuery<StudentProcessed[]>({ queryKey: ["/api/students"] });
 
   const startEditStudent = (student: StudentProcessed) => {
     setEditingStudent(student);
@@ -367,8 +379,8 @@ export function AdminPortalWorkspace({
       course: student.course || "",
       lastSchoolName: student.lastSchoolName || "",
       lastSchoolType: student.lastSchoolType || "",
-      municipality: student.municipality || "Laguna",
-      province: student.province || "Laguna",
+      municipality: student.municipality ?? "",
+      province: student.province ?? "",
       yearLevel: student.yearLevel || "",
       enrollmentStatus: student.enrollmentStatus || "OE",
       enrollmentDate: toInputDate(student.enrollmentDate),
@@ -376,25 +388,28 @@ export function AdminPortalWorkspace({
   };
 
   const saveStudentEdit = async () => {
-    if (!editingStudent || !studentEditDraft) return;
+    if (!editingStudent || !studentEditDraft || savingStudent) return;
+    setSavingStudent(true);
     try {
-      const res = await apiRequest("PATCH", `/api/students/processed/${editingStudent.id}`, {
+      await apiRequest("PATCH", `/api/students/processed/${editingStudent.id}`, {
         ...studentEditDraft,
+        municipality: studentEditDraft.municipality.trim() || undefined,
+        province: studentEditDraft.province.trim() || undefined,
+        enrollmentStatus: studentEditDraft.enrollmentStatus !== editingStudent.enrollmentStatus ? studentEditDraft.enrollmentStatus : undefined,
         course: normalizeStudentProgramValue(studentEditDraft.course),
         lastSchoolType: studentEditDraft.lastSchoolType || null,
         yearLevel: studentEditDraft.yearLevel || null,
-        enrollmentDate: studentEditDraft.enrollmentDate || null,
+        enrollmentDate: studentEditDraft.enrollmentDate && studentEditDraft.enrollmentDate !== toInputDate(editingStudent.enrollmentDate)
+          ? studentEditDraft.enrollmentDate : undefined,
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({ message: "Unable to update student." }));
-        throw new Error(data.message || "Unable to update student.");
-      }
       toast({ title: "Student updated", description: "Student Management and GIS counts were refreshed." });
       setEditingStudent(null);
       setStudentEditDraft(null);
       refreshStudentManagement();
     } catch (e) {
       toast({ title: "Update failed", description: String(e), variant: "destructive" });
+    } finally {
+      setSavingStudent(false);
     }
   };
 
@@ -446,169 +461,28 @@ export function AdminPortalWorkspace({
     }
   };
 
-  const overview = useMemo(() => {
-    const verifiedSchools = gisOverview?.verifiedSchools ?? schools.filter((s) => s.isActive && hasCoordinates(s)).length;
-    const unmappedSchools = gisOverview?.unmappedSchools ?? schools.filter((s) => !hasCoordinates(s)).length;
-    const totalStudentsSynced = gisOverview?.totalStudentsSynced ?? processedStudents.length;
-    const freshmenCount = gisOverview?.freshmenCount ?? processedStudents.filter((s) => s.admissionType === "Freshman").length;
-    const transfereeCount = gisOverview?.transfereeCount ?? processedStudents.filter((s) => s.admissionType === "Transferee").length;
-
-    return {
-      totalStudentsSynced,
-      freshmenCount: freshmenCount > 0 ? String(freshmenCount) : processedStudents.length === 0 ? "—" : String(freshmenCount),
-      transfereeCount: transfereeCount > 0 ? String(transfereeCount) : processedStudents.length === 0 ? "—" : String(transfereeCount),
-      verifiedSchools,
-      unmappedSchools,
-      apiSyncStatus: schoolsLoading ? "Loading…" : processedStudents.length > 0 ? "Synced · GIS" : "Idle",
-    };
-  }, [schools, schoolsLoading, gisOverview, processedStudents]);
-
-  const studentRows = useMemo(() => processedStudents.map((student) => enrichStudentRow(student, schools)), [processedStudents, schools, departments]);
+  const schoolsById = useMemo(() => new Map(schools.filter(school => school.isActive && !school.deletedAt).map(school => [school.id, school])), [schools]);
+  const studentRows = useMemo(() => processedStudents.map(student => enrichStudentRow(student, schoolsById)), [processedStudents, schoolsById, departments]);
   const studentOptions = useMemo(() => ({
     colleges: uniqueSorted([...getFullCatalog().map((program) => program.college), ...studentRows.map((row) => row.college)].filter(Boolean)),
     programs: uniqueSorted([...getFullCatalog().map((program) => program.program), ...studentRows.map((row) => row.program)].filter(Boolean)),
     tracks: uniqueSorted([...getFullCatalog().map((program) => program.track || "General"), ...studentRows.map((row) => row.track || "General")]),
     years: uniqueSorted(studentRows.map((row) => row.yearLevel || "Unspecified")),
-    municipalities: uniqueSorted(studentRows.map((row) => row.municipality || "Laguna")),
+    municipalities: uniqueSorted(studentRows.map((row) => row.municipality || "Unspecified")),
     statuses: STUDENT_STATUSES,
-    mappingStatuses: ["Mapped", "Unmapped & Distant"],
+    mappingStatuses: ["Mapped in study area", "Unmapped", "Outside map area"],
   }), [studentRows]);
 
   const studentStats = useMemo(() => {
     const active = studentRows.filter((row) => isMapActiveStatus(row.enrollmentStatus)).length;
-    const archived = studentRows.filter((row) => row.enrollmentStatus === "Archived").length;
-    const mapped = studentRows.filter((row) => row.schoolRegistryId && row.mappingStatus !== "needs_review" && row.mappingStatus !== "pending").length;
-    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const eligible = studentRows.filter(row => isMapActiveStatus(row.enrollmentStatus) && row.schoolResolutionMethod !== "ineligible");
+    const mapped = eligible.filter(row => row.matchedSchool && hasCoordinates(row.matchedSchool)).length;
     return {
       total: active,
-      active,
-      mapped,
-      unmapped: studentRows.length - mapped,
-      newStudents: studentRows.filter((row) => new Date(row.syncedAt).getTime() >= weekAgo).length,
-      archived,
+      unmapped: eligible.length - mapped,
       dropped: studentRows.filter((row) => row.enrollmentStatus?.toLowerCase() === "dropped").length,
     };
   }, [studentRows]);
-
-  const chartData = useMemo(() => {
-    // 1. Admission Demographics (Pie Chart)
-    const admissionMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      const type = s.admissionType || "Unknown";
-      admissionMap.set(type, (admissionMap.get(type) || 0) + 1);
-    });
-    const admissionDemographics = Array.from(admissionMap.entries()).map(([name, value]) => ({ name, value }));
-    const COLORS = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#64748b'];
-
-    // 2. Top Programs (Bar Chart)
-    const programMap = new Map<string, number>();
-    const deptMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      if (s.program && s.program !== "Unknown") {
-        programMap.set(s.program, (programMap.get(s.program) || 0) + 1);
-      }
-      if (s.college && s.college !== "Unknown") {
-        deptMap.set(s.college, (deptMap.get(s.college) || 0) + 1);
-      }
-    });
-    const topPrograms = Array.from(programMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5); // Top 5
-
-    const topDepartments = Array.from(deptMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5); // Top 5
-
-    // Standalone Programs
-    const standaloneProgramMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      if (s.college && s.college.toLowerCase().includes("standalone") && s.program && s.program !== "Unknown") {
-        standaloneProgramMap.set(s.program, (standaloneProgramMap.get(s.program) || 0) + 1);
-      }
-    });
-
-    const topStandalonePrograms = Array.from(standaloneProgramMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5); // Top 5 Standalone Programs
-
-    // 3. Geographic Distribution (Bar Chart)
-    const geoMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      const mun = s.municipality || "Laguna";
-      geoMap.set(mun, (geoMap.get(mun) || 0) + 1);
-    });
-    const geoDistribution = Array.from(geoMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5); // Top 5
-
-    // 4. Enrollment Trends (Area Chart - mock grouping by last 7 days)
-    const trendMap = new Map<string, number>();
-    const now = new Date();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
-      trendMap.set(d.toISOString().slice(0, 10), 0);
-    }
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      const dStr = new Date(s.syncedAt).toISOString().slice(0, 10);
-      if (trendMap.has(dStr)) {
-        trendMap.set(dStr, trendMap.get(dStr)! + 1);
-      }
-    });
-    const enrollmentTrends = Array.from(trendMap.entries()).map(([date, count]) => ({ date, count }));
-
-    // 5. Top Feeder Schools (Bar Chart)
-    const feederMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      const matchedSchool = s.schoolRegistryId ? schools.find(sch => sch.id === s.schoolRegistryId) : null;
-      let schoolName = matchedSchool ? matchedSchool.schoolName : (s.lastSchoolName || "Unspecified");
-      if (schoolName !== "Unspecified") {
-        schoolName = schoolName.replace(/National High School/i, 'NHS')
-          .replace(/Integrated National High School/i, 'INHS')
-          .replace(/Senior High School/i, 'SHS');
-        feederMap.set(schoolName, (feederMap.get(schoolName) || 0) + 1);
-      }
-    });
-    const topFeederSchools = Array.from(feederMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5); // Top 5
-
-    // 6. Year Level Distribution (Donut Chart)
-    const yearMap = new Map<string, number>();
-    studentRows.forEach(s => {
-      if (!isStudentActive(s.enrollmentStatus)) return;
-      let yr = s.yearLevel || "Unspecified";
-      if (yr.includes("1") || yr.toLowerCase().includes("first")) yr = "1st Year";
-      else if (yr.includes("2") || yr.toLowerCase().includes("second")) yr = "2nd Year";
-      else if (yr.includes("3") || yr.toLowerCase().includes("third")) yr = "3rd Year";
-      else if (yr.includes("4") || yr.toLowerCase().includes("fourth")) yr = "4th Year";
-      yearMap.set(yr, (yearMap.get(yr) || 0) + 1);
-    });
-    const yearLevelDistribution = Array.from(yearMap.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    // 7. Geographic Information System (GIS) Mapping Success
-    const mapped = schools.filter(s => hasCoordinates(s)).length;
-    const unmapped = schools.filter(s => !hasCoordinates(s)).length;
-    const mappingProgress = [
-      { name: 'Mapped (With Coordinates)', value: mapped, fill: '#10b981' },
-      { name: 'Unmapped / Missing', value: unmapped, fill: '#f43f5e' }
-    ];
-
-    return { admissionDemographics, COLORS, topPrograms, topDepartments, topStandalonePrograms, geoDistribution, enrollmentTrends, topFeederSchools, yearLevelDistribution, mappingProgress };
-  }, [studentRows, schools, departments]);
 
   const archiveFolders = useMemo(() => {
     const folders = new Map<string, number>();
@@ -638,7 +512,7 @@ export function AdminPortalWorkspace({
       .filter((row) => studentProgramFilter === ALL_PROGRAM_FILTER || row.program === studentProgramFilter)
       .filter((row) => studentTrackFilter === ALL_PROGRAM_FILTER || (row.track || "General") === studentTrackFilter)
       .filter((row) => studentYearFilter === ALL_PROGRAM_FILTER || (row.yearLevel || "Unspecified") === studentYearFilter)
-      .filter((row) => studentMunicipalityFilter === ALL_PROGRAM_FILTER || (row.municipality || "Laguna") === studentMunicipalityFilter)
+      .filter((row) => studentMunicipalityFilter === ALL_PROGRAM_FILTER || (row.municipality || "Unspecified") === studentMunicipalityFilter)
       .filter((row) => {
         if (studentStatusFilter === ALL_PROGRAM_FILTER) {
           return row.enrollmentStatus !== "Archived";
@@ -647,12 +521,15 @@ export function AdminPortalWorkspace({
       })
       .filter((row) => {
         if (studentMappingFilter === ALL_PROGRAM_FILTER) return true;
-        const matchedSchool = row.schoolRegistryId ? schools.find(s => s.id === row.schoolRegistryId) : null;
+        if (row.schoolResolutionMethod === "ineligible") return false;
+        const matchedSchool = row.matchedSchool;
+        const hasPin = matchedSchool && hasCoordinates(matchedSchool);
         const isMapped = matchedSchool && hasCoordinates(matchedSchool) &&
           matchedSchool.latitude >= GEO_BOUNDS.LAGUNA.minLat && matchedSchool.latitude <= GEO_BOUNDS.LAGUNA.maxLat &&
           matchedSchool.longitude >= GEO_BOUNDS.LAGUNA.minLng && matchedSchool.longitude <= GEO_BOUNDS.LAGUNA.maxLng;
-        if (studentMappingFilter === "Mapped") return isMapped;
-        if (studentMappingFilter === "Unmapped & Distant") return !isMapped;
+        if (studentMappingFilter === "Mapped in study area") return isMapped;
+        if (studentMappingFilter === "Unmapped") return !hasPin;
+        if (studentMappingFilter === "Outside map area") return hasPin && !isMapped;
         return true;
       })
       .sort((a, b) => sortStudents(a, b, studentSort));
@@ -667,7 +544,6 @@ export function AdminPortalWorkspace({
     studentStatusFilter,
     studentMappingFilter,
     studentSort,
-    schools,
   ]);
 
   const studentPageSize = 25;
@@ -675,19 +551,6 @@ export function AdminPortalWorkspace({
   const studentCurrentPage = Math.min(studentPage, studentTotalPages);
   const studentPageRows = studentsManaged.slice((studentCurrentPage - 1) * studentPageSize, studentCurrentPage * studentPageSize);
   const selectedManagedRows = studentsManaged.filter((row) => studentSelected.has(row.id));
-
-  const queueSchools = useMemo(
-    () =>
-      [...schools]
-        .filter(
-          (s) =>
-            !hasCoordinates(s) ||
-            duplicateIds.has(s.id) ||
-            !s.isActive ||
-            !hasCoordinates(s),
-        ),
-    [schools, duplicateIds],
-  );
 
   const studentsFiltered = useMemo(() => {
     let list = [...processedStudents];
@@ -724,1039 +587,588 @@ export function AdminPortalWorkspace({
     return "Pending";
   }
 
-  const navItems = isStaff ? sectionTabs(queueSchools.length).filter(item => item.value === "students") : sectionTabs(queueSchools.length);
+  const selectedSection = section;
 
   return (
-    <div className="admin-portal-shell flex h-full min-h-0 flex-col overflow-hidden">
-      <Tabs
-        value={isStaff ? "students" : section}
-        onValueChange={(v) => onSectionChange(v as AdminPortalSection)}
-        className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:flex-row md:gap-4 md:p-4"
-      >
-        <aside className={cn("flex min-w-0 shrink-0 items-center overflow-hidden rounded-2xl border border-border/40 bg-card/60 p-1.5 shadow-lg backdrop-blur-xl md:p-2 transition-all duration-300 ease-in-out relative md:h-full md:min-h-0 md:flex-col", isSidebarCollapsed ? "md:w-16" : "md:w-60")}>
-          <div className={cn("hidden md:flex w-full pt-1 pb-2 shrink-0", isSidebarCollapsed ? "justify-center" : "justify-end px-2")}>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 rounded-lg hover:bg-muted text-muted-foreground transition-colors border-0 outline-none focus-visible:ring-0 focus:outline-none"
-              onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-            >
-              {isSidebarCollapsed ? <ChevronRight className="h-4 w-4" strokeWidth={3} /> : <ChevronLeft className="h-4 w-4" strokeWidth={3} />}
-            </Button>
-          </div>
-          <TabsList
-            aria-label="Admin sections"
-            className={cn(
-              "flex min-w-0 flex-1 justify-start gap-1 p-1 text-muted-foreground",
-              "overflow-x-auto overflow-y-hidden",
-              "md:h-auto md:w-full md:flex-col md:overflow-x-hidden md:overflow-y-auto md:bg-transparent md:p-0 md:shadow-none",
-              isSidebarCollapsed && "md:items-center"
-            )}
-          >
-            {navItems.map(({ value, label, short, icon }) => (
-              <TabsTrigger
-                key={value}
-                value={value}
-                data-tab-id={value}
-                aria-label={label}
-                title={isSidebarCollapsed ? label : undefined}
-                className={cn(
-                  "group relative flex items-center shrink-0 rounded-xl border border-transparent text-xs font-semibold text-muted-foreground shadow-none transition-all duration-300 ease-in-out",
-                  "hover:bg-muted/60 hover:text-foreground",
-                  "data-[state=active]:border-primary/25 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-[0_14px_34px_-24px_rgba(123,17,19,0.9)]",
-                  "px-3 py-2",
-                  isSidebarCollapsed ? "md:w-10 md:h-10 md:px-0 md:py-0 md:justify-center" : "md:w-full md:h-10 md:justify-start md:px-3 md:py-2 gap-2",
-                )}
-              >
-                <span className={cn("grid h-7 shrink-0 place-items-center rounded-lg bg-transparent text-muted-foreground transition-all duration-300 group-data-[state=active]:text-white", isSidebarCollapsed ? "w-full" : "w-7")}>
-                  {icon}
-                </span>
-                <div className={cn(
-                  "flex items-center whitespace-nowrap overflow-hidden transition-all duration-300 ease-in-out",
-                  isSidebarCollapsed ? "max-w-0 opacity-0 hidden md:block" : "max-w-[150px] opacity-100"
-                )}>
-                  <span className="md:hidden">{short}</span>
-                  <span className="hidden md:inline">{label}</span>
-                </div>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {user && (
-            <div className="ml-1 flex shrink-0 items-center justify-center border-l border-border/60 pl-1 md:ml-0 md:mt-2 md:w-full md:border-l-0 md:border-t md:pl-0 md:pt-2">
-              <AccountMenu side={isSidebarCollapsed ? "right" : "top"} showIdentity={!isSidebarCollapsed} />
-            </div>
-          )}
-        </aside>
+    <div className="admin-portal-shell flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {selectedSection === "aliases" && <SavedLocationAliases />}
+      {selectedSection === "overview" && (
+        <OperationsOverview overview={gisOverview} unavailable={overviewUnavailable} retry={retryOverview}
+          imports={importLogs} importsLoading={importLogsLoading} retryImports={retryImportLogs} />
+      )}
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {selectedSection === "students" && (studentsLoading ? <PageSkeleton label="Loading student records" /> : (
+        <section className="m-0 mt-0 flex min-h-0 flex-1 flex-col overflow-hidden">
 
-          <TabsContent value="overview" className="m-0 mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
-            <ScrollArea className="h-full">
-              <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
-
-                {/* Header Section */}
-                <div className="flex flex-col gap-4 rounded-xl border border-border/50 bg-card/60 p-5 shadow-sm backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-foreground">System Overview</h1>
-                    <p className="text-sm text-muted-foreground">Real-time statistics and enrollment analytics.</p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {studentStats.unmapped > 0 && (
-                      <Button
-                        type="button"
-                        onClick={() => openSmartMapper(null)}
-                        className="gap-2 bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition-transform active:scale-95"
-                      >
-                        <Sparkles className="h-4 w-4" />
-                        Generate Mapping ({studentStats.unmapped.toLocaleString()} Unmapped)
-                      </Button>
-                    )}
-                    <Button variant="destructive" onClick={archiveAllData} className="gap-2 shadow-sm transition-transform active:scale-95">
-                      <Archive className="h-4 w-4" />
-                      Reset / Archive Data
-                    </Button>
-                  </div>
-                </div>
-
-                {studentDataMessage ? (
-                  <p className="rounded-xl border border-border/60 bg-card p-4 text-sm text-muted-foreground" role="status">
-                    {studentDataMessage}
-                  </p>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
-                      <StatMini title="Active students" value={overview.totalStudentsSynced.toLocaleString()} icon={<GraduationCap className="h-4 w-4 text-emerald-500" />} />
-                      <StatMini title="Freshmen" value={String(overview.freshmenCount)} sub="SHS → Frosh" icon={<UserCircle2 className="h-4 w-4 text-blue-500" />} />
-                      <StatMini title="Transferees" value={String(overview.transfereeCount)} sub="College → Xfer" icon={<ArrowRightLeft className="h-4 w-4 text-purple-500" />} />
-                      <StatMini title="Top Program" value={chartData.topPrograms[0]?.name || "None"} sub="Scholar Analytics" icon={<Folder className="h-4 w-4 text-indigo-500" />} />
-                      <StatMini title="Top Department" value={chartData.topDepartments[0]?.name || "None"} sub="Scholar Analytics" icon={<Building2 className="h-4 w-4 text-sky-500" />} />
-                      <StatMini title="API sync status" value={overview.apiSyncStatus} icon={<CloudOff className="h-4 w-4 text-slate-400" />} />
-                      <StatMini title="Last sync" value={formatSyncTime(schoolsUpdatedAt)} sub="Registry data" icon={<Clock3 className="h-4 w-4 text-amber-500" />} />
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                      {/* Admission Demographics */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Admission Demographics</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-2 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie data={chartData.admissionDemographics} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={65} outerRadius={90} label={{ fontSize: 11, fill: '#94a3b8' }} stroke="none">
-                                {chartData.admissionDemographics.map((entry, index) => (
-                                  <Cell key={`cell-${index}`} fill={chartData.COLORS[index % chartData.COLORS.length]} />
-                                ))}
-                              </Pie>
-                              <Tooltip contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Legend wrapperStyle={{ fontSize: 12, paddingTop: '10px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Year Level Distribution */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Year Level Distribution</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-2 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie data={chartData.yearLevelDistribution} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={65} outerRadius={90} label={{ fontSize: 11, fill: '#94a3b8' }} stroke="none">
-                                {chartData.yearLevelDistribution.map((entry, index) => (
-                                  <Cell key={`cell-${index}`} fill={chartData.COLORS[index % chartData.COLORS.length]} />
-                                ))}
-                              </Pie>
-                              <Tooltip contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Legend wrapperStyle={{ fontSize: 12, paddingTop: '10px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Top Departments */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Top Departments</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={chartData.topDepartments} layout="vertical" margin={{ left: 50, right: 20 }}>
-                              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(148, 163, 184, 0.15)" />
-                              <XAxis type="number" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                              <YAxis dataKey="name" type="category" width={90} tick={{ fontSize: 11, fill: '#cbd5e1', fontWeight: 500 }} axisLine={false} tickLine={false} />
-                              <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Bar dataKey="count" radius={[0, 6, 6, 0]} barSize={24}>
-                                {chartData.topDepartments.map((entry, index) => (
-                                  <Cell key={`cell-${index}`} fill={getDepartmentColor(entry.name)} />
-                                ))}
-                              </Bar>
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Top Feeder Schools */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Top Feeder Schools</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={chartData.topFeederSchools} layout="vertical" margin={{ left: 100, right: 20 }}>
-                              <defs>
-                                <linearGradient id="feederGradient" x1="0" y1="0" x2="1" y2="0">
-                                  <stop offset="0%" stopColor="#f59e0b" />
-                                  <stop offset="100%" stopColor="#fbbf24" />
-                                </linearGradient>
-                              </defs>
-                              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#e2e8f0" />
-                              <XAxis type="number" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                              <YAxis dataKey="name" type="category" width={140} tick={{ fontSize: 11, fill: '#475569', fontWeight: 500 }} axisLine={false} tickLine={false} />
-                              <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.08)' }} />
-                              <Bar dataKey="count" fill="url(#feederGradient)" radius={[0, 6, 6, 0]} barSize={24} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Geographic Distribution */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Top Municipalities</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={chartData.geoDistribution} margin={{ top: 10, bottom: 20 }}>
-                              <defs>
-                                <linearGradient id="geoGradient" x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="0%" stopColor="#38bdf8" />
-                                  <stop offset="100%" stopColor="#0284c7" />
-                                </linearGradient>
-                              </defs>
-                              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.15)" />
-                              <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#94a3b8' }} angle={-25} textAnchor="end" height={40} axisLine={false} tickLine={false} />
-                              <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                              <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Bar dataKey="count" fill="url(#geoGradient)" radius={[6, 6, 0, 0]} barSize={32} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Top Scholar Programs */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Top Scholar Programs</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={chartData.topPrograms} layout="vertical" margin={{ left: 50, right: 20 }}>
-                              <defs>
-                                <linearGradient id="programGradient" x1="0" y1="0" x2="1" y2="0">
-                                  <stop offset="0%" stopColor="#8b5cf6" />
-                                  <stop offset="100%" stopColor="#7c3aed" />
-                                </linearGradient>
-                              </defs>
-                              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(148, 163, 184, 0.15)" />
-                              <XAxis type="number" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                              <YAxis dataKey="name" type="category" width={90} tick={{ fontSize: 11, fill: '#cbd5e1', fontWeight: 500 }} axisLine={false} tickLine={false} />
-                              <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Bar dataKey="count" fill="url(#programGradient)" radius={[0, 6, 6, 0]} barSize={24} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Standalone Top Programs */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl lg:col-span-2">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">
-                            Top Standalone Program: {chartData.topStandalonePrograms[0]?.name || "N/A"}
-                          </CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={chartData.topStandalonePrograms} layout="vertical" margin={{ left: 50, right: 20 }}>
-                              <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(148, 163, 184, 0.15)" />
-                              <XAxis type="number" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                              <YAxis dataKey="name" type="category" width={160} tick={{ fontSize: 11, fill: '#cbd5e1', fontWeight: 500 }} axisLine={false} tickLine={false} />
-                              <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0f172a', color: '#f8fafc', boxShadow: '0 8px 32px rgba(0,0,0,0.4)' }} />
-                              <Bar dataKey="count" radius={[0, 6, 6, 0]} barSize={24}>
-                                {chartData.topStandalonePrograms.map((entry, index) => (
-                                  <Cell key={`cell-${index}`} fill={getPinColorByProgram(entry.name)} />
-                                ))}
-                              </Bar>
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-
-                      {/* Enrollment Trends */}
-                      <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-2xl lg:col-span-2">
-                        <CardHeader className="pb-2 pt-5 px-6">
-                          <CardTitle className="text-sm font-semibold text-foreground">Sync Trends (Last 7 Days)</CardTitle>
-                        </CardHeader>
-                        <CardContent className="h-72 px-4 pb-4">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={chartData.enrollmentTrends} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                              <defs>
-                                <linearGradient id="trendGradient" x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
-                                  <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                                </linearGradient>
-                              </defs>
-                              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.15)" />
-                              <XAxis
-                                dataKey="date"
-                                tick={{ fontSize: 11, fill: '#64748b' }}
-                                axisLine={false}
-                                tickLine={false}
-                                tickFormatter={(val) => {
-                                  const d = new Date(val);
-                                  return `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()}`;
-                                }}
-                              />
-                              <YAxis tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                              <Tooltip contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.08)' }} />
-                              <Area type="monotone" dataKey="count" stroke="#10b981" strokeWidth={3} fillOpacity={1} fill="url(#trendGradient)" />
-                            </AreaChart>
-                          </ResponsiveContainer>
-                        </CardContent>
-                      </Card>
-                    </div>
-                  </>
-                )}
-              </div>
-            </ScrollArea>
-          </TabsContent>
-
-          <TabsContent value="students" className="m-0 mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden">
-            <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4">
+            <div className="workspace-scroll">
+              <div className="workspace-page">
+              <PageHeader title="Students" actions={
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" className="bg-card"><Columns3 aria-hidden /> Columns</Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    {studentColumns.map(column => (
+                      <DropdownMenuCheckboxItem key={column.id} checked={shownStudentColumns.includes(column.id)}
+                        onSelect={event => event.preventDefault()}
+                        onCheckedChange={checked => saveStudentColumns(checked
+                          ? [...shownStudentColumns, column.id]
+                          : shownStudentColumns.filter(id => id !== column.id))}>
+                        {column.label}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => saveStudentColumns(defaultStudentColumns)}>Reset columns</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              } />
+              {studentDataMessage?.startsWith("Could not") && <PageState title={studentDataMessage} onRetry={retryStudents} />}
               {!studentDataMessage && (
-                <div className="grid grid-cols-2 gap-2 lg:grid-cols-6">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <StudentStat title="Active Students" value={studentStats.total} />
-                  <StudentStat title="All Records" value={processedStudents.length} tone="emerald" />
-                  <StudentStat title="Mapped Students" value={studentStats.mapped} tone="sky" />
                   <StudentStat
                     title="Unmapped Students"
                     value={studentStats.unmapped}
                     tone="amber"
-                    onClick={isStaff ? undefined : () => openSmartMapper(null)}
-                    actionLabel={isStaff ? undefined : studentStats.unmapped > 0 ? "Click to Generate Mapping →" : "All Mapped ✓"}
+                    onClick={isStaff ? undefined : () => openSchoolReview()}
+                    actionLabel={isStaff ? undefined : "Review mapping cases"}
                   />
-                  <StudentStat title="New Students" value={studentStats.newStudents} tone="violet" />
-                  <StudentStat title="Archived Students" value={studentStats.archived} tone="slate" />
                   <StudentStat title="Dropped Students" value={studentStats.dropped} tone="amber" />
                 </div>
               )}
 
-              {/* Sub-tabs Switcher */}
-              <div className="inline-flex h-9 w-fit items-center gap-1 rounded-xl border border-border/50 bg-muted/40 p-1 backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={() => setStudentsTab("directory")}
-                  className={cn(
-                    "flex items-center gap-1.5 px-3.5 py-1 text-xs font-semibold rounded-lg transition-all",
-                    studentsTab === "directory"
-                      ? "bg-card text-foreground shadow-xs border border-border/50"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                  )}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  Student Directory
-                </button>
-                  {!isStaff && <button
-                  type="button"
-                  onClick={() => setStudentsTab("feed")}
-                  className={cn(
-                    "flex items-center gap-1.5 px-3.5 py-1 text-xs font-semibold rounded-lg transition-all",
-                    studentsTab === "feed"
-                      ? "bg-card text-foreground shadow-xs border border-border/50"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                  )}
-                >
-                  <Activity className="h-3.5 w-3.5" />
-                  Live Sync Feed
-                  </button>}
+              <div className="flex shrink-0 flex-col gap-2 rounded-xl border border-border/50 bg-card p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 grow basis-full sm:basis-48">
+                    <Input
+                      className="h-9 border-border/60 bg-muted/30 text-sm text-foreground placeholder:text-muted-foreground"
+                      aria-label="Search students"
+                      placeholder="Search number, name, program, or school"
+                      value={studentSearch}
+                      onChange={(event) => {
+                        setStudentSearch(event.target.value);
+                        setStudentPage(1);
+                      }}
+                    />
+                  </div>
+                  <Button variant="outline" size="sm" aria-expanded={showStudentFilters} aria-controls="student-filters"
+                    onClick={() => setShowStudentFilters(open => !open)}>
+                    <ListFilter aria-hidden /> Filters{activeStudentFilters ? ` (${activeStudentFilters})` : ""}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" size="sm" disabled={studentSelected.size === 0}>Bulk actions</Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem disabled={selectedManagedRows.length === 0} onSelect={() => exportStudents(selectedManagedRows)}>
+                        <Download aria-hidden /> Export selected
+                      </DropdownMenuItem>
+                      {canMarkDropped && <DropdownMenuItem disabled={isStudentBulkAction} onSelect={() => markDropped(Array.from(studentSelected))}>
+                        <UserMinus aria-hidden /> Mark selected dropped
+                      </DropdownMenuItem>}
+                      {!isStaff && <>
+                        <DropdownMenuItem disabled={isStudentBulkAction} onSelect={() => updateSelectedStudentStatus("Archived")}>
+                          <Archive aria-hidden /> Archive selected
+                        </DropdownMenuItem>
+                        <DropdownMenuItem disabled={isStudentBulkAction} className="text-destructive focus:text-destructive" onSelect={deleteSelectedStudents}>
+                          <Trash2 aria-hidden /> Delete selected
+                        </DropdownMenuItem>
+                      </>}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                <div id="student-filters" className={cn("grid grid-cols-2 gap-2 lg:grid-cols-4", !showStudentFilters && "hidden")}>
+                  <StudentFilterSelect label="College" value={studentCollegeFilter} values={studentOptions.colleges} allLabel="All Colleges" onChange={(value) => { setStudentCollegeFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Program" value={studentProgramFilter} values={studentOptions.programs} allLabel="All Programs" onChange={(value) => { setStudentProgramFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Track" value={studentTrackFilter} values={studentOptions.tracks} allLabel="All Tracks" onChange={(value) => { setStudentTrackFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Year" value={studentYearFilter} values={studentOptions.years} allLabel="All Years" onChange={(value) => { setStudentYearFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Residence municipality" value={studentMunicipalityFilter} values={studentOptions.municipalities} allLabel="All Municipalities" onChange={(value) => { setStudentMunicipalityFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Status" value={studentStatusFilter} values={studentOptions.statuses} allLabel="All Statuses" onChange={(value) => { setStudentStatusFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Mapping" value={studentMappingFilter} values={studentOptions.mappingStatuses} allLabel="All Mapping" onChange={(value) => { setStudentMappingFilter(value); setStudentPage(1); }} />
+                  <StudentFilterSelect label="Sort" value={studentSort} values={STUDENT_SORTS} onChange={(value) => { setStudentSort(value); setStudentPage(1); }} />
+                </div>
               </div>
 
-              {isStaff || studentsTab === "directory" ? (
-                <>
-                  <div className="flex flex-col gap-2 rounded-xl border border-border/50 bg-card/60 p-3 shadow-sm backdrop-blur-xl">
-                    <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-                      <div className="relative min-w-0 flex-1">
-                        <Input
-                          className="h-9 border-border/60 bg-muted/30 text-sm text-foreground placeholder:text-muted-foreground"
-                          placeholder="Search student number, name, program, school..."
-                          value={studentSearch}
-                          onChange={(event) => {
-                            setStudentSearch(event.target.value);
-                            setStudentPage(1);
-                          }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <Button variant="outline" className="h-9 gap-2 text-xs border-rose-500/30 text-rose-600" disabled={studentSelected.size === 0 || isStudentBulkAction} onClick={() => markDropped(Array.from(studentSelected))}>
-                          <UserMinus className="h-3.5 w-3.5" /> Mark Dropped
-                        </Button>
-                        <Button
-                          variant="outline"
-                          className="h-9 gap-2 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60"
-                          disabled={selectedManagedRows.length === 0}
-                          onClick={() => exportStudents(selectedManagedRows.length ? selectedManagedRows : studentsManaged)}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Export Selected
-                        </Button>
-                        {!isStaff && <Button
-                          variant="outline"
-                          className="h-9 gap-2 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60"
-                          disabled={studentSelected.size === 0 || isStudentBulkAction}
-                          onClick={() => updateSelectedStudentStatus("Archived")}
-                        >
-                          <Archive className="h-3.5 w-3.5" />
-                          Archive Selected
-                        </Button>}
-                        {!isStaff && <Button
-                          variant="outline"
-                          className="h-9 gap-2 text-xs border-rose-500/30 text-rose-500 hover:bg-rose-500/10 hover:text-rose-400"
-                          disabled={studentSelected.size === 0 || isStudentBulkAction}
-                          onClick={deleteSelectedStudents}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete Selected
-                        </Button>}
-                      </div>
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
-                      <StudentFilterSelect label="College" value={studentCollegeFilter} values={studentOptions.colleges} allLabel="All Colleges" onChange={(value) => { setStudentCollegeFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Program" value={studentProgramFilter} values={studentOptions.programs} allLabel="All Programs" onChange={(value) => { setStudentProgramFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Track" value={studentTrackFilter} values={studentOptions.tracks} allLabel="All Tracks" onChange={(value) => { setStudentTrackFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Year" value={studentYearFilter} values={studentOptions.years} allLabel="All Years" onChange={(value) => { setStudentYearFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Municipality" value={studentMunicipalityFilter} values={studentOptions.municipalities} allLabel="All Municipalities" onChange={(value) => { setStudentMunicipalityFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Status" value={studentStatusFilter} values={studentOptions.statuses} allLabel="All Statuses" onChange={(value) => { setStudentStatusFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Mapping" value={studentMappingFilter} values={studentOptions.mappingStatuses} allLabel="All Mapping" onChange={(value) => { setStudentMappingFilter(value); setStudentPage(1); }} />
-                      <StudentFilterSelect label="Sort" value={studentSort} values={STUDENT_SORTS} onChange={(value) => { setStudentSort(value); setStudentPage(1); }} />
-                    </div>
-                  </div>
-
-                  <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl">
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <Table className="min-w-[1320px] text-xs">
-                        <TableHeader className="sticky top-0 z-10 bg-card/95 border-b border-border/50 backdrop-blur-md">
-                          <TableRow>
-                            <TableHead className="w-10 px-4">
-                              <Checkbox
-                                checked={studentPageRows.length > 0 && studentPageRows.every((row) => studentSelected.has(row.id))}
-                                onCheckedChange={(checked) => {
-                                  const next = new Set(studentSelected);
-                                  studentPageRows.forEach((row) => checked ? next.add(row.id) : next.delete(row.id));
-                                  setStudentSelected(next);
-                                }}
-                                aria-label="Select page students"
-                              />
-                            </TableHead>
-                            <TableHead>Student Number</TableHead>
-                            <TableHead>Full Name</TableHead>
-                            <TableHead>College / Department</TableHead>
-                            <TableHead>Program</TableHead>
-                            <TableHead>Track</TableHead>
-                            <TableHead>Year Level</TableHead>
-                            <TableHead>Last School Attended</TableHead>
-                            <TableHead>Municipality</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead>Enrollment Date</TableHead>
-                            <TableHead className="text-right">Actions</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {studentPageRows.length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={12} className="h-32 text-center text-muted-foreground">
-                                {studentDataMessage ?? "No students match the current filters."}
-                              </TableCell>
-                            </TableRow>
-                          ) : studentPageRows.map((student) => (
-                            <TableRow key={student.id} data-state={studentSelected.has(student.id) ? "selected" : undefined}>
-                              <TableCell className="px-4">
-                                <Checkbox
-                                  checked={studentSelected.has(student.id)}
-                                  onCheckedChange={(checked) => {
-                                    const next = new Set(studentSelected);
-                                    if (checked) next.add(student.id);
-                                    else next.delete(student.id);
-                                    setStudentSelected(next);
-                                  }}
-                                  aria-label={`Select student ${student.studentNumber}`}
-                                />
-                              </TableCell>
-                              <TableCell className="font-mono text-[11px] text-muted-foreground">{student.studentNumber}</TableCell>
-                              <TableCell className="font-semibold text-foreground">{student.fullName}</TableCell>
-                              <TableCell className="text-foreground/90">{student.collegeName}</TableCell>
-                              <TableCell className="text-foreground/90">{student.program}</TableCell>
-                              <TableCell className="text-muted-foreground">{student.track || "General"}</TableCell>
-                              <TableCell className="text-muted-foreground">{student.yearLevel || "Unspecified"}</TableCell>
-                              <TableCell className="max-w-[230px]" title={student.lastSchoolName}>
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-foreground/90">{student.lastSchoolName}</span>
-                                  {!isStaff && (!student.schoolRegistryId || student.mappingStatus === "needs_review" || student.mappingStatus === "pending") && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openSmartMapper(student.lastSchoolName)}
-                                      className="shrink-0 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
-                                      title="Generate smart mapping for this school"
-                                    >
-                                      Map →
-                                    </button>
-                                  )}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-muted-foreground">{student.municipality || "Laguna"}</TableCell>
-                              <TableCell><StudentStatusBadge status={student.enrollmentStatus} /></TableCell>
-                              <TableCell className="text-muted-foreground">{formatSyncTime(new Date(student.enrollmentDate || student.syncedAt).getTime())}</TableCell>
-                              <TableCell>
-                                <div className="flex justify-end gap-0.5">
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={() => setViewingStudent(student)} title="View student">
-                                    <Eye className="h-3.5 w-3.5" />
-                                  </Button>
-                                  {student.enrollmentStatus?.toLowerCase() !== "dropped" && <Button variant="ghost" size="icon" className="h-8 w-8 text-rose-600" disabled={isStudentBulkAction} onClick={() => markDropped([student.id])} title="Mark dropped" aria-label={`Mark ${student.fullName} dropped`}><UserMinus className="h-3.5 w-3.5" /></Button>}
-                                  {!isStaff && <>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={() => startEditStudent(student)} title="Edit student">
-                                    <Edit className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-amber-500 hover:text-amber-400 hover:bg-amber-500/10" onClick={() => updateStudentStatusByIds([student.id], "Archived")} title="Archive student">
-                                    <Archive className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 text-rose-500 hover:text-rose-400 hover:bg-rose-500/10" onClick={() => deleteStudentsByIds([student.id])} title="Delete student">
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                  </>}
-                                </div>
-                              </TableCell>
-                            </TableRow>
+              <Card className="flex flex-col overflow-hidden rounded-xl border border-border/50 bg-card">
+                  <Table aria-label="Student records" className="min-w-[17rem] text-xs">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-9 px-2 sm:px-3">
+                          <Checkbox
+                            checked={studentPageRows.length > 0 && studentPageRows.every((row) => studentSelected.has(row.id))}
+                            onCheckedChange={(checked) => {
+                              const next = new Set(studentSelected);
+                              studentPageRows.forEach((row) => checked ? next.add(row.id) : next.delete(row.id));
+                              setStudentSelected(next);
+                            }}
+                            aria-label="Select page students"
+                          />
+                        </TableHead>
+                        <TableHead className="min-w-28 px-2 sm:px-3">Student</TableHead>
+                        {visibleStudentColumns.map(column => (
+                          <TableHead key={column.id} className="min-w-20 px-2 sm:px-3">{column.label}</TableHead>
+                        ))}
+                        <TableHead className="student-table-actions bg-muted text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {studentPageRows.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={visibleStudentColumns.length + 3} className="h-32 text-center text-muted-foreground">
+                            {studentDataMessage ?? "No students match the current filters."}
+                          </TableCell>
+                        </TableRow>
+                      ) : studentPageRows.map((student) => {
+                        const canDrop = canMarkDropped && student.enrollmentStatus?.toLowerCase() !== "dropped";
+                        const canReviewSchool = !isStaff && student.schoolResolutionMethod !== "ineligible" &&
+                          (!student.matchedSchool || !hasCoordinates(student.matchedSchool));
+                        const reviewSchool = () => student.matchedSchool
+                          ? openSchoolReview(student.matchedSchool.schoolName, "pin")
+                          : openSchoolReview(student.studentNumber);
+                        const values: Record<StudentColumn, ReactNode> = {
+                          college: student.collegeName,
+                          program: student.program,
+                          track: student.track || "General",
+                          year: student.yearLevel || "Unspecified",
+                          school: <div className="max-w-52 space-y-1">
+                            <span className="block break-words">{student.lastSchoolName}</span>
+                            {canReviewSchool && (
+                              <button type="button" onClick={reviewSchool}
+                                className="rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+                                title="Open this student's mapping case">
+                                {student.matchedSchool ? "Needs pin" : "Needs match"}
+                              </button>
+                            )}
+                          </div>,
+                          municipality: student.municipality || "Unspecified",
+                          status: <StudentStatusBadge status={student.enrollmentStatus} />,
+                          date: formatSyncTime(new Date(student.enrollmentDate).getTime()),
+                        };
+                        return (
+                        <TableRow key={student.id} className="group" data-state={studentSelected.has(student.id) ? "selected" : undefined}>
+                          <TableCell className="px-2 py-2 sm:px-3">
+                            <Checkbox
+                              checked={studentSelected.has(student.id)}
+                              onCheckedChange={(checked) => {
+                                const next = new Set(studentSelected);
+                                if (checked) next.add(student.id);
+                                else next.delete(student.id);
+                                setStudentSelected(next);
+                              }}
+                              aria-label={`Select student ${student.studentNumber}`}
+                            />
+                          </TableCell>
+                          <TableCell className="px-2 py-2 sm:px-3">
+                            <span className="block break-words font-semibold text-foreground">{student.fullName}</span>
+                            <span className="block break-all font-mono text-[11px] text-muted-foreground">{student.studentNumber}</span>
+                          </TableCell>
+                          {visibleStudentColumns.map(column => (
+                            <TableCell key={column.id} className="px-2 py-2 text-muted-foreground [overflow-wrap:anywhere] sm:px-3">
+                              {values[column.id]}
+                            </TableCell>
                           ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                    <div className="flex shrink-0 flex-col gap-2 border-t border-border/50 px-3 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-                      <span>{studentsManaged.length.toLocaleString()} students · {studentSelected.size.toLocaleString()} selected</span>
-                      <div className="flex items-center justify-end gap-2">
-                        <Button variant="outline" size="sm" className="h-8 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60" disabled={studentCurrentPage <= 1} onClick={() => setStudentPage((page) => Math.max(1, page - 1))}>Previous</Button>
-                        <span className="min-w-[92px] text-center">Page {studentCurrentPage} of {studentTotalPages}</span>
-                        <Button variant="outline" size="sm" className="h-8 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60" disabled={studentCurrentPage >= studentTotalPages} onClick={() => setStudentPage((page) => Math.min(studentTotalPages, page + 1))}>Next</Button>
-                      </div>
-                    </div>
-                  </Card>
-                </>
-              ) : (
-                <>
-                  <TableToolbar
-                    searchQuery={feedSearch}
-                    onSearchChange={setFeedSearch}
-                    searchPlaceholder="Search student number, name, course..."
-                    selectedCount={feedSelected.size}
-                    onClearSelection={() => setFeedSelected(new Set())}
-                    onDelete={deleteFeed}
-                    isDeleting={isDeletingFeed}
-                    deleteItemName="students"
-                  />
-                  <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl">
-                    <CardHeader className="shrink-0 border-b border-border/50 py-3">
-                      <CardTitle className="text-sm font-semibold text-foreground">Live student feed</CardTitle>
-                    </CardHeader>
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <Table className="min-w-[800px] text-xs">
-                        <TableHeader className="sticky top-0 z-10 bg-card/95 border-b border-border/50 backdrop-blur-md">
-                          <TableRow>
-                            <TableHead className="w-10 px-4">
-                              <Checkbox
-                                checked={studentsFiltered.length > 0 && feedSelected.size === studentsFiltered.length}
-                                onCheckedChange={(checked) => {
-                                  if (checked) {
-                                    setFeedSelected(new Set(studentsFiltered.map(s => s.id)));
-                                  } else {
-                                    setFeedSelected(new Set());
-                                  }
-                                }}
-                                aria-label="Select all students"
-                              />
-                            </TableHead>
-                            <TableHead className="font-semibold uppercase text-[10px] text-muted-foreground">Student</TableHead>
-                            <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground sm:table-cell">Course</TableHead>
-                            <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground md:table-cell">Raw School</TableHead>
-                            <TableHead className="font-semibold uppercase text-[10px] text-muted-foreground">Matched To</TableHead>
-                            <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Type</TableHead>
-                            <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Status</TableHead>
-                            <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Synced</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {studentsFiltered.length === 0 ? (
-                            <TableRow>
-                              <TableCell colSpan={8} className="h-32 text-center">
-                                <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-muted-foreground/60" />
-                                <p className="text-sm font-medium text-foreground">No students found</p>
-                                <p className="text-xs text-muted-foreground">Wait for next API sync or import from CSV.</p>
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            studentsFiltered.map((st) => {
-                              const matchedSchool = st.schoolRegistryId ? schools.find(s => s.id === st.schoolRegistryId) : null;
-                              const matchedSchoolName = matchedSchool?.schoolName || null;
-
-                              return (
-                                <TableRow key={st.id} className="hover:bg-muted/40" data-state={feedSelected.has(st.id) ? "selected" : undefined}>
-                                  <TableCell className="px-4">
-                                    <Checkbox
-                                      checked={feedSelected.has(st.id)}
-                                      onCheckedChange={(checked) => {
-                                        const next = new Set(feedSelected);
-                                        if (checked) next.add(st.id);
-                                        else next.delete(st.id);
-                                        setFeedSelected(next);
-                                      }}
-                                      aria-label={`Select student ${st.studentNumber}`}
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    <div className="font-medium text-foreground">{st.studentNumber}</div>
-                                    <div className="text-[10px] text-muted-foreground">{st.fullName || "—"}</div>
-                                  </TableCell>
-                                  <TableCell className="hidden text-foreground/90 sm:table-cell">{st.course || "—"}</TableCell>
-                                  <TableCell className="hidden max-w-[150px] truncate text-muted-foreground md:table-cell" title={st.lastSchoolName || undefined}>
-                                    {st.lastSchoolName || "—"}
-                                  </TableCell>
-                                  <TableCell className="max-w-[150px] truncate" title={matchedSchoolName || undefined}>
-                                    {matchedSchoolName ? (
-                                      <span className="font-medium text-foreground">{matchedSchoolName}</span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => openSmartMapper(st.lastSchoolName)}
-                                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
-                                        title="Click to generate mapping for this unmapped school"
-                                      >
-                                        <Sparkles className="h-3 w-3" />
-                                        Unmapped · Map
-                                      </button>
-                                    )}
-                                  </TableCell>
-                                  <TableCell className="hidden align-top text-muted-foreground lg:table-cell">{st.lastSchoolType || "—"}</TableCell>
-                                  <TableCell className="hidden align-top lg:table-cell">
-                                    <Badge variant="outline" className="text-[10px] font-normal border-border/60 bg-muted/40 text-muted-foreground">
-                                      {mappingStatusLabel(st.mappingStatus)}
-                                    </Badge>
-                                  </TableCell>
-                                  <TableCell className="hidden whitespace-nowrap align-top text-muted-foreground lg:table-cell">
-                                    {formatSyncTime(new Date(st.syncedAt).getTime())}
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })
-                          )}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </Card>
-                </>
-              )}
+                          <TableCell className="student-table-actions bg-card group-hover:bg-background group-data-[state=selected]:bg-muted">
+                            <div className="flex justify-end">
+                              <Button variant="ghost" size="icon" className="size-8 rounded-full" onClick={() => setViewingStudent(student)} title="View student" aria-label={`View ${student.fullName}`}>
+                                <Eye aria-hidden />
+                              </Button>
+                              {isStaff ? (canDrop && (
+                                <Button variant="ghost" size="icon" className="size-8 rounded-full" disabled={isStudentBulkAction}
+                                  onClick={() => markDropped([student.id])} title="Mark dropped" aria-label={`Mark ${student.fullName} dropped`}><UserMinus aria-hidden /></Button>
+                              )) : (
+                                <>
+                                  <Button variant="ghost" size="icon" className="size-8 rounded-full" onClick={() => startEditStudent(student)}
+                                    title="Edit student" aria-label={`Edit ${student.fullName}`}><Edit aria-hidden /></Button>
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                      <Button variant="ghost" size="icon" className="size-8 rounded-full" title="More actions"
+                                        aria-label={`More actions for ${student.fullName}`}><Ellipsis aria-hidden /></Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end">
+                                      {canReviewSchool && <DropdownMenuItem onSelect={reviewSchool}><MapPin aria-hidden /> Review school mapping</DropdownMenuItem>}
+                                      {canDrop && <DropdownMenuItem disabled={isStudentBulkAction} onSelect={() => markDropped([student.id])}><UserMinus aria-hidden /> Mark dropped</DropdownMenuItem>}
+                                      <DropdownMenuItem onSelect={() => updateStudentStatusByIds([student.id], "Archived")}><Archive aria-hidden /> Archive student</DropdownMenuItem>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => deleteStudentsByIds([student.id])}><Trash2 aria-hidden /> Delete student</DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                </>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                <div className="flex shrink-0 flex-col gap-2 border-t border-border/50 px-3 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+                  <span>{studentsManaged.length.toLocaleString()} students · {studentSelected.size.toLocaleString()} selected</span>
+                  <div className="flex items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" className="h-8 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60" disabled={studentCurrentPage <= 1} onClick={() => setStudentPage((page) => Math.max(1, page - 1))}>Previous</Button>
+                    <span className="min-w-[92px] text-center">Page {studentCurrentPage} of {studentTotalPages}</span>
+                    <Button variant="outline" size="sm" className="h-8 text-xs border-border/60 bg-muted/30 text-foreground hover:bg-muted/60" disabled={studentCurrentPage >= studentTotalPages} onClick={() => setStudentPage((page) => Math.min(studentTotalPages, page + 1))}>Next</Button>
+                  </div>
+                </div>
+              </Card>
+              </div>
             </div>
-          </TabsContent>
+        </section>
+      ))}
 
-          <TabsContent value="scholars" className="m-0 mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+      {selectedSection === "scholars" && (
+        <section className="m-0 mt-0 min-h-0 flex-1">
+
             <ScrollArea className="h-full">
               <div className="p-4 sm:p-6 lg:p-8">
-                <AdminScholarManagement />
+                <AdminScholarManagement onReviewUnmapped={() => {
+                  setInitialReviewDimension("barangay");
+                  setInitialReviewSearch("");
+                  setInitialReviewIssue("match");
+                  onSectionChange("unmapped");
+                }} />
               </div>
             </ScrollArea>
-          </TabsContent>
+        </section>
+      )}
 
-          <TabsContent value="registry" className="m-0 mt-0 min-h-0 flex-1 data-[state=inactive]:hidden flex flex-col w-full">
-            <Tabs defaultValue="schools" className="flex-1 flex flex-col min-h-0 w-full">
-              <div className="px-4 pt-4 shrink-0 w-full">
-                <TabsList className="bg-muted/60 border border-border/40 h-9 p-1 rounded-xl">
-                  <TabsTrigger value="schools" className="rounded-lg text-xs font-semibold data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs">School Directory</TabsTrigger>
-                  <TabsTrigger value="barangays" className="rounded-lg text-xs font-semibold data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs">Barangay Registry</TabsTrigger>
-                </TabsList>
-              </div>
-              <TabsContent value="schools" className="flex-1 min-h-0 m-0 w-full data-[state=inactive]:hidden flex flex-col">
-                <ScrollArea className="flex-1 h-full w-full">
-                  <div className="p-3 sm:p-4 w-full">{renderSchoolRegistry()}</div>
-                </ScrollArea>
-              </TabsContent>
-              <TabsContent value="barangays" className="flex-1 min-h-0 m-0 w-full data-[state=inactive]:hidden flex flex-col">
-                <ScrollArea className="flex-1 h-full w-full">
-                  <div className="p-4 sm:p-6 lg:p-8 w-full">
-                    <AdminBarangayRegistry processedStudents={processedStudents} />
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-            </Tabs>
-          </TabsContent>
+      {selectedSection === "registry" && (
+        <div className="workspace-scroll">
+          <div className="workspace-page">
+            {registryTab === "schools" ? (
+              <>
+                <PageHeader title="School directory" />
+                {renderSchoolRegistry()}
+              </>
+            ) : (
+              <AdminBarangayRegistry processedStudents={processedStudents} editId={barangayEditId}
+                onEditOpened={() => setBarangayEditId(undefined)} />
+            )}
+          </div>
+        </div>
+      )}
 
-          <TabsContent value="import-logs" className="m-0 mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+      {selectedSection === "unmapped" && (
+        <section className="m-0 min-h-0 flex-1 overflow-hidden">
+
             <ScrollArea className="h-full">
-              <div className="mx-auto max-w-4xl p-3 sm:p-4 space-y-4">
-                <TableToolbar
-                  searchQuery={logsSearch}
-                  onSearchChange={setLogsSearch}
-                  searchPlaceholder="Search logs..."
-                  selectedCount={logsSelected.size}
-                  onClearSelection={() => setLogsSelected(new Set())}
-                  onDelete={deleteLogs}
-                  isDeleting={isDeletingLogs}
-                  deleteItemName="import logs"
+              <div className="workspace-page">
+                <PageHeader title="Location review" actions={
+                  <Button variant="outline" size="sm" asChild><Link href="/data/aliases">Saved spellings</Link></Button>
+                } />
+                <EntityResolutionReview key={reviewParams.toString() || initialReviewDimension}
+                  initialDimension={reviewLocation === "barangay" || reviewLocation === "school" ? reviewLocation : initialReviewDimension} schools={schools}
+                  initialSearch={reviewLocation ? "" : initialReviewSearch}
+                  initialIssue={reviewIssue === "pin" || reviewIssue === "match" ? reviewIssue : initialReviewIssue}
+                  onSmartMapping={() => openSmartMapper()}
+                  onOpenRegistry={(dimension) => {
+                    onSectionChange("registry", dimension === "school" ? "schools" : "barangays");
+                  }}
+                  onEditPin={(dimension, id) => {
+                    if (dimension === "school") {
+                      const school = schools.find(row => row.id === id);
+                      if (school) onEditSchool(school);
+                    } else {
+                      setBarangayEditId(id);
+                      onSectionChange("registry", "barangays");
+                    }
+                  }}
                 />
-                <Card className="border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl rounded-xl">
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-sm font-semibold text-foreground">Import & sync history</CardTitle>
-                    <CardDescription className="text-xs text-muted-foreground">API runs and GIS pipeline sync history.</CardDescription>
+              </div>
+            </ScrollArea>
+        </section>
+      )}
+
+      {selectedSection === "data" && (
+        <section className="m-0 flex min-h-0 flex-1 flex-col overflow-hidden">
+
+              {(dataTab === "sources" || dataTab === "maintenance") && (
+                <div className="workspace-scroll"><div className="workspace-page">
+                  <PageHeader title={dataTab === "maintenance" ? "Data maintenance" : "Data sources"} />
+                  {renderIntegrationControls?.()}
+                </div></div>
+              )}
+              {dataTab === "live-feed" && (
+                <section className="m-0 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4 sm:p-6">
+
+                <PageHeader title="Sync feed" />
+                <TableToolbar
+                  searchQuery={feedSearch}
+                  onSearchChange={setFeedSearch}
+                  searchPlaceholder="Search student number, name, course..."
+                  selectedCount={feedSelected.size}
+                  onClearSelection={() => setFeedSelected(new Set())}
+                  onDelete={deleteFeed}
+                  isDeleting={isDeletingFeed}
+                  deleteItemName="students"
+                />
+                <Card className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card">
+                  <CardHeader className="shrink-0 border-b border-border/50 py-3">
+                    <CardTitle className="text-sm font-semibold text-foreground">Recent student syncs</CardTitle>
                   </CardHeader>
-                  <CardContent className="overflow-x-auto">
-                    <Table className="min-w-[600px]">
-                      <TableHeader>
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <Table className="min-w-[800px] text-xs">
+                      <TableHeader className="sticky top-0 z-10 bg-card/95 border-b border-border/50 backdrop-blur-md">
                         <TableRow>
                           <TableHead className="w-10 px-4">
                             <Checkbox
-                              checked={importLogsFiltered.length > 0 && logsSelected.size === importLogsFiltered.length}
+                              checked={studentsFiltered.length > 0 && feedSelected.size === studentsFiltered.length}
                               onCheckedChange={(checked) => {
                                 if (checked) {
-                                  setLogsSelected(new Set(importLogsFiltered.map(log => log.id)));
+                                  setFeedSelected(new Set(studentsFiltered.map(s => s.id)));
                                 } else {
-                                  setLogsSelected(new Set());
+                                  setFeedSelected(new Set());
                                 }
                               }}
-                              aria-label="Select all logs"
+                              aria-label="Select all students"
                             />
                           </TableHead>
-                          <TableHead className="text-[10px] font-semibold uppercase">Time</TableHead>
-                          <TableHead className="text-[10px] font-semibold uppercase">Source</TableHead>
-                          <TableHead className="text-[10px] font-semibold uppercase">Imported</TableHead>
-                          <TableHead className="text-[10px] font-semibold uppercase">Failed</TableHead>
-                          <TableHead className="text-[10px] font-semibold uppercase">Status</TableHead>
+                          <TableHead className="font-semibold uppercase text-[10px] text-muted-foreground">Student</TableHead>
+                          <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground sm:table-cell">Course</TableHead>
+                          <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground md:table-cell">Raw School</TableHead>
+                          <TableHead className="font-semibold uppercase text-[10px] text-muted-foreground">Matched To</TableHead>
+                          <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Type</TableHead>
+                          <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Status</TableHead>
+                          <TableHead className="hidden font-semibold uppercase text-[10px] text-muted-foreground lg:table-cell">Synced</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {importLogsFiltered.length === 0 ? (
+                        {studentsFiltered.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={6} className="py-10 text-center">
-                              <AlertCircle className="mx-auto mb-2 h-7 w-7 text-slate-300" />
-                              <p className="text-xs font-medium text-slate-700">No sync runs logged yet</p>
-                              <p className="mt-1 text-[11px] text-slate-500">Run a sync from Settings to populate this table.</p>
+                            <TableCell colSpan={8} className="h-32 text-center">
+                              <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-muted-foreground/60" />
+                              <p className="text-sm font-medium text-foreground">No students found</p>
+                              <p className="text-xs text-muted-foreground">Wait for next API sync or import from CSV.</p>
                             </TableCell>
                           </TableRow>
                         ) : (
-                          importLogsFiltered.map((log) => (
-                            <TableRow key={log.id} className="text-xs" data-state={logsSelected.has(log.id) ? "selected" : undefined}>
-                              <TableCell className="px-4">
-                                <Checkbox
-                                  checked={logsSelected.has(log.id)}
-                                  onCheckedChange={(checked) => {
-                                    const next = new Set(logsSelected);
-                                    if (checked) next.add(log.id);
-                                    else next.delete(log.id);
-                                    setLogsSelected(next);
-                                  }}
-                                  aria-label={`Select log from ${log.source}`}
-                                />
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                {formatSyncTime(new Date(log.startedAt).getTime())}
-                              </TableCell>
-                              <TableCell>{log.source}</TableCell>
-                              <TableCell className="tabular-nums">{log.importedCount}</TableCell>
-                              <TableCell className="tabular-nums">{log.failedCount}</TableCell>
-                              <TableCell>
-                                <Badge variant="outline" className="text-[10px] font-normal">
-                                  {log.status}
-                                </Badge>
-                              </TableCell>
-                            </TableRow>
-                          ))
+                          studentsFiltered.map((st) => {
+                            const matchedSchool = schoolsById.get((st.resolvedSchoolRegistryId === undefined ? st.schoolRegistryId : st.resolvedSchoolRegistryId) ?? 0);
+                            const matchedSchoolName = matchedSchool?.schoolName || null;
+
+                            return (
+                              <TableRow key={st.id} className="hover:bg-muted/40" data-state={feedSelected.has(st.id) ? "selected" : undefined}>
+                                <TableCell className="px-4">
+                                  <Checkbox
+                                    checked={feedSelected.has(st.id)}
+                                    onCheckedChange={(checked) => {
+                                      const next = new Set(feedSelected);
+                                      if (checked) next.add(st.id);
+                                      else next.delete(st.id);
+                                      setFeedSelected(next);
+                                    }}
+                                    aria-label={`Select student ${st.studentNumber}`}
+                                  />
+                                </TableCell>
+                                <TableCell>
+                                  <div className="font-medium text-foreground">{st.studentNumber}</div>
+                                  <div className="text-[10px] text-muted-foreground">{st.fullName || "—"}</div>
+                                </TableCell>
+                                <TableCell className="hidden text-foreground/90 sm:table-cell">{st.course || "—"}</TableCell>
+                                <TableCell className="hidden max-w-[150px] truncate text-muted-foreground md:table-cell" title={st.lastSchoolName || undefined}>
+                                  {st.lastSchoolName || "—"}
+                                </TableCell>
+                                <TableCell className="max-w-[150px] truncate" title={matchedSchoolName || undefined}>
+                                  {matchedSchoolName ? (
+                                    <span className="font-medium text-foreground">{matchedSchoolName}</span>
+                                    ) : st.schoolResolutionMethod === "ineligible" ? (
+                                      <span className="text-muted-foreground">Outside school mapping</span>
+                                    ) : (
+                                    <button
+                                      type="button"
+                                        onClick={() => openSchoolReview(st.lastSchoolName)}
+                                      className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
+                                        title="Review the school match"
+                                    >
+                                      <Sparkles className="h-3 w-3" />
+                                        Review match
+                                    </button>
+                                  )}
+                                </TableCell>
+                                <TableCell className="hidden align-top text-muted-foreground lg:table-cell">{st.lastSchoolType || "—"}</TableCell>
+                                <TableCell className="hidden align-top lg:table-cell">
+                                  <Badge variant="outline" className="text-[10px] font-normal border-border/60 bg-muted/40 text-muted-foreground">
+                                    {mappingStatusLabel(st.mappingStatus)}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="hidden whitespace-nowrap align-top text-muted-foreground lg:table-cell">
+                                  {formatSyncTime(new Date(st.syncedAt).getTime())}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })
                         )}
                       </TableBody>
                     </Table>
-                  </CardContent>
+                  </div>
                 </Card>
-              </div>
-            </ScrollArea>
-          </TabsContent>
+                </section>
+              )}
 
-          <TabsContent value="targets" className="m-0 mt-0 min-h-0 flex-1 flex-col overflow-y-auto data-[state=inactive]:hidden">
+              {dataTab === "import-logs" && (
+                <section className="m-0 min-h-0 flex-1 overflow-hidden">
+
+                <ScrollArea className="h-full">
+                  <div className="space-y-4 p-4 sm:p-6">
+                    <PageHeader title="Import history" />
+                    {retryImportLogs ? <PageState title="Could not load import history" onRetry={retryImportLogs} /> : importLogsLoading ? (
+                      <PageSkeleton label="Loading import history" />
+                    ) : <>
+                    <TableToolbar
+                      searchQuery={logsSearch}
+                      onSearchChange={setLogsSearch}
+                      searchPlaceholder="Search logs..."
+                      selectedCount={logsSelected.size}
+                      onClearSelection={() => setLogsSelected(new Set())}
+                      onDelete={deleteLogs}
+                      isDeleting={isDeletingLogs}
+                      deleteItemName="import logs"
+                    />
+                    <Card className="border border-border bg-card">
+                      <CardContent className="overflow-x-auto">
+                        <Table className="min-w-[600px]">
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className="w-10 px-4">
+                                <Checkbox
+                                  checked={importLogsFiltered.length > 0 && logsSelected.size === importLogsFiltered.length}
+                                  onCheckedChange={(checked) => {
+                                    if (checked) {
+                                      setLogsSelected(new Set(importLogsFiltered.map(log => log.id)));
+                                    } else {
+                                      setLogsSelected(new Set());
+                                    }
+                                  }}
+                                  aria-label="Select all logs"
+                                />
+                              </TableHead>
+                              <TableHead className="text-[10px] font-semibold uppercase">Time</TableHead>
+                              <TableHead className="text-[10px] font-semibold uppercase">Source</TableHead>
+                              <TableHead className="text-[10px] font-semibold uppercase">Imported</TableHead>
+                              <TableHead className="text-[10px] font-semibold uppercase">Failed</TableHead>
+                              <TableHead className="text-[10px] font-semibold uppercase">Status</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {importLogsFiltered.length === 0 ? (
+                              <TableRow>
+                                <TableCell colSpan={6} className="py-10 text-center">
+                                  <AlertCircle className="mx-auto mb-2 h-7 w-7 text-slate-300" />
+                                  <p className="text-xs font-medium text-slate-700">No sync runs logged yet</p>
+                                  <p className="mt-1 text-xs text-muted-foreground">Run a sync from Data sources to create a log.</p>
+                                </TableCell>
+                              </TableRow>
+                            ) : (
+                              importLogsFiltered.map((log) => (
+                                <TableRow key={log.id} className="text-xs" data-state={logsSelected.has(log.id) ? "selected" : undefined}>
+                                  <TableCell className="px-4">
+                                    <Checkbox
+                                      checked={logsSelected.has(log.id)}
+                                      onCheckedChange={(checked) => {
+                                        const next = new Set(logsSelected);
+                                        if (checked) next.add(log.id);
+                                        else next.delete(log.id);
+                                        setLogsSelected(next);
+                                      }}
+                                      aria-label={`Select log from ${log.source}`}
+                                    />
+                                  </TableCell>
+                                  <TableCell className="whitespace-nowrap">
+                                    {formatSyncTime(new Date(log.startedAt).getTime())}
+                                  </TableCell>
+                                  <TableCell>{log.source}</TableCell>
+                                  <TableCell className="tabular-nums">{log.importedCount}</TableCell>
+                                  <TableCell className="tabular-nums">{log.failedCount}</TableCell>
+                                  <TableCell>
+                                    <Badge variant="outline" className="text-[10px] font-normal">
+                                      {log.status}
+                                    </Badge>
+                                  </TableCell>
+                                </TableRow>
+                              ))
+                            )}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+                    </>}
+                  </div>
+                </ScrollArea>
+                </section>
+              )}
+        </section>
+      )}
+
+      {selectedSection === "targets" && (
+        <section className="m-0 mt-0 min-h-0 flex-1 flex-col overflow-y-auto">
+
             <DepartmentManagementWorkspace />
-          </TabsContent>
+        </section>
+      )}
 
-          <TabsContent value="settings" className="m-0 mt-0 min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
-            <ScrollArea className="flex-1 min-h-0 w-full h-full">
-              <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
-                {/* Standard Settings Header */}
-                <div className="gis-liquid-glass flex flex-col gap-4 rounded-2xl border border-border/60 bg-card p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="grid h-10 w-10 place-items-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
-                      <Settings2 className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h1 className="text-2xl font-bold tracking-tight text-foreground">System &amp; Workspace Settings</h1>
-                      <p className="text-xs text-muted-foreground">Configure data synchronization, administrative accounts, map defaults, and login appearance.</p>
-                    </div>
-                  </div>
+      {selectedSection === "settings" && (
+        <div className="workspace-scroll">
+          <div className="workspace-page">
+            <PageHeader title={settingsPanel === "personalization" ? "Personalization" : settingsPanel === "admins" ? "Accounts" : "Map settings"} />
+            {settingsPanel === "map" && renderGisWorkspaceSettings?.()}
+            {settingsPanel === "admins" && user?.role === "admin" && <AdminAccountsSettings />}
+            {settingsPanel === "personalization" && (
+              <section className="max-w-2xl space-y-4">
+                <Card className="space-y-4 p-4">
                   <ThemeToggle />
-                </div>
+                  {renderPersonalization?.()}
+                </Card>
+                {user?.role === "admin" && <AdminThemeSettings />}
+              </section>
+            )}
+          </div>
+        </div>
+      )}
 
-                <div className="flex flex-wrap items-center gap-x-2 border-b border-border/60">
-                  <button
-                    type="button"
-                    onClick={() => setSettingsPanel("integrations")}
-                    className={cn(
-                      "flex items-center gap-2 min-h-11 border-b-2 px-3 text-sm font-semibold transition-colors",
-                      settingsPanel === "integrations"
-                        ? "border-primary text-primary"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    <Database className="h-3.5 w-3.5" />
-                    API Data Settings
-                  </button>
+      {selectedSection === "archives" && (
+        <section className="m-0 mt-0 flex min-h-0 flex-1 flex-col overflow-hidden">
 
-                  {renderGisWorkspaceSettings && (
-                    <button
-                      type="button"
-                      onClick={() => setSettingsPanel("map")}
-                      className={cn(
-                        "flex items-center gap-2 min-h-11 border-b-2 px-3 text-sm font-semibold transition-colors",
-                        settingsPanel === "map"
-                          ? "border-primary text-primary"
-                          : "border-transparent text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <Layers className="h-3.5 w-3.5" />
-                      GIS Workspace
-                    </button>
-                  )}
-
-                  {user?.role === "admin" && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setSettingsPanel("admins")}
-                        className={cn(
-                          "flex items-center gap-2 min-h-11 border-b-2 px-3 text-sm font-semibold transition-colors",
-                          settingsPanel === "admins"
-                            ? "border-primary text-primary"
-                            : "border-transparent text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <UserCircle2 className="h-3.5 w-3.5" />
-                        Head & Staff
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSettingsPanel("themes")}
-                        className={cn(
-                          "flex items-center gap-2 min-h-11 border-b-2 px-3 text-sm font-semibold transition-colors",
-                          settingsPanel === "themes"
-                            ? "border-primary text-primary"
-                            : "border-transparent text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <LayoutDashboard className="h-3.5 w-3.5" />
-                        Login Theme
-                      </button>
-                    </>
-                  )}
-                </div>
-
-                {/* Sub-panel Contents */}
-                <div className="min-w-0">
-                  <section className={cn("min-w-0 space-y-4", settingsPanel !== "integrations" && "hidden")}>
-                    {renderIntegrationControls?.()}
-                  </section>
-
-                  {renderGisWorkspaceSettings && (
-                    <section className={cn("min-w-0 space-y-4", settingsPanel !== "map" && "hidden")}>
-                      {renderGisWorkspaceSettings()}
-                    </section>
-                  )}
-
-                  {user?.role === "admin" && <section className={cn("min-w-0 space-y-4", settingsPanel !== "admins" && "hidden")}>
-                    <AdminAccountsSettings />
-                  </section>}
-
-                  <section className={cn("min-w-0 space-y-4", settingsPanel !== "themes" && "hidden")}>
-                    <AdminThemeSettings />
-                  </section>
-                </div>
-              </div>
-            </ScrollArea>
-          </TabsContent>
-
-          <Dialog open={Boolean(viewingStudent)} onOpenChange={(open) => !open && setViewingStudent(null)}>
-            <DialogContent className="max-w-2xl rounded-lg">
-              <DialogHeader>
-                <DialogTitle>Student Profile</DialogTitle>
-                <DialogDescription>Complete student mapping record used by the GIS platform.</DialogDescription>
-              </DialogHeader>
-              {viewingStudent ? (
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {studentProfileFields(viewingStudent).map((field) => (
-                    <div key={field.label} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{field.label}</p>
-                      <p className="mt-1 truncate text-sm font-semibold text-slate-900">{field.value}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </DialogContent>
-          </Dialog>
-
-          <Dialog open={Boolean(editingStudent)} onOpenChange={(open) => {
-            if (!open) {
-              setEditingStudent(null);
-              setStudentEditDraft(null);
-            }
-          }}>
-            <DialogContent className="max-w-2xl rounded-lg">
-              <DialogHeader>
-                <DialogTitle>Edit Student</DialogTitle>
-                <DialogDescription>Changes here refresh Student Management, GIS counts, and analytics.</DialogDescription>
-              </DialogHeader>
-              {studentEditDraft ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <EditField label="Student Number" value={studentEditDraft.studentNumber} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, studentNumber: value })} />
-                  <EditField label="Full Name" value={studentEditDraft.fullName} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, fullName: value })} />
-                  <EditField label="Program / Course" value={studentEditDraft.course} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, course: value })} />
-                  <EditField label="Year Level" value={studentEditDraft.yearLevel} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, yearLevel: value })} />
-                  <EditField label="Last School Attended" value={studentEditDraft.lastSchoolName} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, lastSchoolName: value })} />
-                  <EditField label="Last School Type" value={studentEditDraft.lastSchoolType} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, lastSchoolType: value })} />
-                  <EditField label="Municipality" value={studentEditDraft.municipality} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, municipality: value })} />
-                  <EditField label="Province" value={studentEditDraft.province} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, province: value })} />
-                  <div className="space-y-1">
-                    <Label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Status</Label>
-                    <Select value={studentEditDraft.enrollmentStatus} onValueChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, enrollmentStatus: value })}>
-                      <SelectTrigger className="h-9 bg-slate-50 text-sm"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {STUDENT_STATUSES.map((status) => <SelectItem key={status} value={status}>{status}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Enrollment Date</Label>
-                    <Input type="date" className="h-9 bg-slate-50 text-sm" value={studentEditDraft.enrollmentDate} onChange={(event) => setStudentEditDraft((draft) => draft && { ...draft, enrollmentDate: event.target.value })} />
-                  </div>
-                </div>
-              ) : null}
-              <DialogFooter>
-                <Button variant="outline" onClick={() => { setEditingStudent(null); setStudentEditDraft(null); }}>Cancel</Button>
-                <Button onClick={saveStudentEdit}>Save Changes</Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          <Dialog open={passwordPrompt.isOpen} onOpenChange={(open) => {
-            if (!open) {
-              setPasswordPrompt({ isOpen: false, title: "", description: "", action: null });
-              setAdminPassword("");
-            }
-          }}>
-            <DialogContent className="max-w-sm rounded-lg">
-              <DialogHeader>
-                <DialogTitle>{passwordPrompt.title}</DialogTitle>
-                <DialogDescription>{passwordPrompt.description}</DialogDescription>
-              </DialogHeader>
-              <div className="py-4">
-                <Input
-                  type="password"
-                  placeholder="Enter Admin Password"
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && adminPassword) confirmWithPassword();
-                  }}
-                  className="font-mono text-center tracking-widest bg-slate-50"
-                  autoFocus
-                />
-              </div>
-              <DialogFooter>
-                <Button variant="ghost" onClick={() => {
-                  setPasswordPrompt({ isOpen: false, title: "", description: "", action: null });
-                  setAdminPassword("");
-                }}>
-                  Cancel
-                </Button>
-                <Button variant="default" onClick={confirmWithPassword} disabled={!adminPassword || isVerifyingPassword}>
-                  {isVerifyingPassword && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  Verify & Confirm
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          <TabsContent value="archives" className="m-0 mt-0 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden">
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-foreground">Archived Students</h2>
-                  <p className="text-sm text-muted-foreground">Historical records of previously enrolled students.</p>
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-2xl font-semibold tracking-tight">Archives</h1>
+                <Button variant="outline" onClick={archiveAllData} className="gap-2">
+                  <Archive className="h-4 w-4" />
+                  Archive Current Students
+                </Button>
               </div>
 
               {!selectedArchiveFolder ? (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-                  {archiveFolders.map(folder => (
-                    <Card key={folder.date} className="relative cursor-pointer transition-colors border border-border/50 bg-card/80 hover:bg-muted/40 shadow-sm backdrop-blur-xl rounded-xl" onClick={() => setSelectedArchiveFolder(folder.date)}>
-                      <div className="absolute top-2 right-2 flex gap-1 z-10">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-emerald-500 hover:text-emerald-400 hover:bg-emerald-500/10"
-                          title="Restore Folder"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!confirm(`Restore all students from ${folder.label}?`)) return;
-                            const folderStudents = studentRows.filter(s => s.enrollmentStatus === "Archived" && (s.archivedAt ? toInputDate(s.archivedAt) : (s.processedAt ? toInputDate(s.processedAt) : toInputDate(s.syncedAt))) === folder.date);
-                            updateStudentStatusByIds(folderStudents.map(s => s.id), "OE");
-                          }}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-rose-500 hover:text-rose-400 hover:bg-rose-500/10"
-                          title="Delete Folder"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!confirm(`Permanently delete all students from ${folder.label}? This cannot be undone.`)) return;
-                            const folderStudents = studentRows.filter(s => s.enrollmentStatus === "Archived" && (s.archivedAt ? toInputDate(s.archivedAt) : (s.processedAt ? toInputDate(s.processedAt) : toInputDate(s.syncedAt))) === folder.date);
-                            deleteStudentsByIds(folderStudents.map(s => s.id));
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                      <CardContent className="flex flex-col items-center justify-center space-y-2 p-6 text-center">
-                        <Folder className="h-10 w-10 text-muted-foreground/60" />
-                        <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>
-                        <p className="text-xs text-muted-foreground">{folder.count} students</p>
-                      </CardContent>
-                    </Card>
-                  ))}
-                  {archiveFolders.length === 0 && (
-                    <div className="col-span-full flex h-32 items-center justify-center text-muted-foreground">
-                      No archived folders found.
-                    </div>
-                  )}
+                <div className="min-h-0 overflow-auto rounded-lg border bg-card">
+                  <Table aria-label="Student archive batches">
+                    <TableHeader className="bg-muted/40"><TableRow>
+                      <TableHead scope="col">Archive date</TableHead>
+                      <TableHead scope="col" className="text-right">Students</TableHead>
+                      <TableHead scope="col" className="text-right">Action</TableHead>
+                    </TableRow></TableHeader>
+                    <TableBody>
+                      {archiveFolders.map(folder => (
+                        <TableRow key={folder.date}>
+                          <TableCell>{folder.label}</TableCell>
+                          <TableCell className="text-right tabular-nums">{folder.count.toLocaleString()}</TableCell>
+                          <TableCell className="text-right">
+                            <Button size="sm" variant="outline" onClick={() => setSelectedArchiveFolder(folder.date)}
+                              aria-label={`Open archive from ${folder.label}`}>Open</Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {archiveFolders.length === 0 && <TableRow><TableCell colSpan={3} className="py-8 text-center text-muted-foreground">
+                        {studentDataMessage || "No archived students."}
+                      </TableCell></TableRow>}
+                    </TableBody>
+                  </Table>
                 </div>
               ) : (
                 <div className="flex min-h-0 flex-1 flex-col gap-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <Button variant="outline" className="w-fit gap-2" onClick={() => setSelectedArchiveFolder(null)}>
-                      <ChevronLeft className="h-4 w-4" /> Back to Folders
+                      <ChevronLeft className="h-4 w-4" /> All archives
                     </Button>
-                    <div className="flex items-center gap-2">
-                      <Button variant="outline" className="gap-2 border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => {
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="outline" className="gap-2" onClick={() => {
                         setPasswordPrompt({
                           isOpen: true,
                           title: `Restore Students from ${selectedArchiveFolder}`,
@@ -1786,7 +1198,7 @@ export function AdminPortalWorkspace({
                       </Button>
                     </div>
                   </div>
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card/80 shadow-sm backdrop-blur-xl">
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card">
                     <ScrollArea className="flex-1">
                       <Table>
                         <TableHeader className="sticky top-0 z-10 bg-card/95 border-b border-border/50 backdrop-blur">
@@ -1836,14 +1248,118 @@ export function AdminPortalWorkspace({
                 </div>
               )}
             </div>
-          </TabsContent>
+        </section>
+      )}
 
-        </main>
-      </Tabs>
+
+      <Dialog open={Boolean(viewingStudent)} onOpenChange={(open) => !open && setViewingStudent(null)}>
+        <DialogContent className="max-h-[85dvh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Student profile</DialogTitle>
+            <DialogDescription>Enrollment and mapping details.</DialogDescription>
+          </DialogHeader>
+          {viewingStudent ? (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {studentProfileFields(viewingStudent).map((field) => (
+                <div key={field.label} className="rounded-md border border-border bg-muted/40 px-3 py-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{field.label}</p>
+                  <p className="mt-1 break-words text-sm font-medium text-foreground">{field.value}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(editingStudent)} onOpenChange={(open) => {
+        if (!open) {
+          setEditingStudent(null);
+          setStudentEditDraft(null);
+        }
+      }}>
+        <DialogContent className="max-h-[85dvh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit student</DialogTitle>
+            <DialogDescription>Update the student’s enrollment or school details.</DialogDescription>
+          </DialogHeader>
+          {studentEditDraft ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <EditField label="Student Number" value={studentEditDraft.studentNumber} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, studentNumber: value })} />
+              <EditField label="Full Name" value={studentEditDraft.fullName} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, fullName: value })} />
+              <EditField label="Program / Course" value={studentEditDraft.course} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, course: value })} />
+              <EditField label="Year Level" value={studentEditDraft.yearLevel} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, yearLevel: value })} />
+              <EditField label="Last School Attended" value={studentEditDraft.lastSchoolName} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, lastSchoolName: value })} />
+              <EditField label="Last School Type" value={studentEditDraft.lastSchoolType} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, lastSchoolType: value })} />
+              <EditField label="Municipality" value={studentEditDraft.municipality} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, municipality: value })} />
+              <EditField label="Province" value={studentEditDraft.province} onChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, province: value })} />
+              <div className="space-y-1">
+                <Label className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Status</Label>
+                <Select value={studentEditDraft.enrollmentStatus} onValueChange={(value) => setStudentEditDraft((draft) => draft && { ...draft, enrollmentStatus: value })}>
+                  <SelectTrigger aria-label="Enrollment status" className="h-9 bg-muted/40 text-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {STUDENT_STATUSES.map((status) => <SelectItem key={status} value={status}>{status}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Enrollment Date</Label>
+                <Input aria-label="Enrollment date" type="date" className="h-9 bg-muted/40 text-sm" value={studentEditDraft.enrollmentDate} onChange={(event) => setStudentEditDraft((draft) => draft && { ...draft, enrollmentDate: event.target.value })} />
+              </div>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setEditingStudent(null); setStudentEditDraft(null); }}>Cancel</Button>
+            <Button disabled={savingStudent} onClick={saveStudentEdit}>{savingStudent ? "Saving…" : "Save changes"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={passwordPrompt.isOpen} onOpenChange={(open) => {
+        if (!open) {
+          setPasswordPrompt({ isOpen: false, title: "", description: "", action: null });
+          setAdminPassword("");
+        }
+      }}>
+        <DialogContent className="max-w-sm rounded-lg">
+          <DialogHeader>
+            <DialogTitle>{passwordPrompt.title}</DialogTitle>
+            <DialogDescription>{passwordPrompt.description}</DialogDescription>
+          </DialogHeader>
+          <div className="py-4">
+            <Input
+              type="password"
+              aria-label="Administrator password"
+              autoComplete="current-password"
+              placeholder="Enter Admin Password"
+              value={adminPassword}
+              onChange={(e) => setAdminPassword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && adminPassword && !isVerifyingPassword) confirmWithPassword();
+              }}
+              className="font-mono text-center tracking-widest bg-muted/40"
+                          />
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => {
+              setPasswordPrompt({ isOpen: false, title: "", description: "", action: null });
+              setAdminPassword("");
+            }}>
+              Cancel
+            </Button>
+            <Button variant="default" onClick={confirmWithPassword} disabled={!adminPassword || isVerifyingPassword}>
+              {isVerifyingPassword && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Verify & Confirm
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <UnmappedSmartMapperModal
         open={smartMapperOpen}
-        onOpenChange={setSmartMapperOpen}
+        onOpenChange={(open) => {
+          setSmartMapperOpen(open);
+          if (!open) void queryClient.invalidateQueries({ queryKey: resolutionReviewQueryKey });
+        }}
         existingSchools={schools}
         initialFocusSchool={smartMapperFocusSchool}
       />
@@ -1862,41 +1378,24 @@ const STUDENT_SORTS = [
   "Status",
 ];
 
-type ManagedStudent = StudentProcessed & {
+type ManagedStudent = PortalStudent & {
+  matchedSchool?: School;
   college: string;
   collegeName: string;
   program: string;
   track: string;
 };
 
-function cleanMunicipality(raw: string | null | undefined): string {
-  if (!raw) return "Laguna";
-  const lower = raw.toLowerCase();
-  if (lower.includes("biñan") || lower.includes("binan")) return "Biñan";
-  if (lower.includes("santa rosa") || lower.includes("sta. rosa") || lower.includes("sta rosa")) return "Santa Rosa";
-  if (lower.includes("san pedro")) return "San Pedro";
-  if (lower.includes("calamba")) return "Calamba";
-  if (lower.includes("cabuyao")) return "Cabuyao";
-  if (lower.includes("carmona")) return "Carmona";
-  if (lower.includes("dasma") || lower.includes("dasmarinas")) return "Dasmariñas";
-  if (lower.includes("silang")) return "Silang";
-  if (lower.includes("muntinlupa")) return "Muntinlupa";
-  if (lower.includes("manila")) return "Metro Manila";
-  if (lower.includes("laguna")) return "Laguna";
-  return raw.replace(/,\s*(Laguna|Philippines)$/i, '').trim() || "Laguna";
-}
-
-function enrichStudentRow(student: StudentProcessed, schools: School[]): ManagedStudent {
+function enrichStudentRow(student: PortalStudent, schoolsById: Map<number, School>): ManagedStudent {
   const program = recognizeProgram(student.course);
-  const matchedSchool = student.schoolRegistryId ? schools.find((school) => school.id === student.schoolRegistryId) : undefined;
-
-  // Prioritize clean registry municipality, fallback to cleaned raw student municipality
-  const finalMunicipality = matchedSchool?.municipality || cleanMunicipality(student.municipality);
+  const schoolId = student.resolvedSchoolRegistryId === undefined ? student.schoolRegistryId : student.resolvedSchoolRegistryId;
+  const matchedSchool = schoolId == null ? undefined : schoolsById.get(schoolId);
 
   return {
     ...student,
-    municipality: finalMunicipality,
-    province: matchedSchool?.province || student.province || "Laguna",
+    matchedSchool,
+    municipality: student.municipality?.trim() || null,
+    province: student.province?.trim() || null,
     enrollmentStatus: student.enrollmentStatus || "OE",
     importedSource: student.importedSource || "API",
     college: program?.college || "Unknown",
@@ -1953,16 +1452,17 @@ function toStudentCsv(rows: ManagedStudent[]) {
     row.track || "General",
     row.yearLevel || "",
     row.lastSchoolName,
-    row.municipality || "Laguna",
+    row.municipality || "Unspecified",
     row.enrollmentStatus || "OE",
-    toInputDate(row.enrollmentDate || row.syncedAt),
+    toInputDate(row.enrollmentDate),
     row.importedSource || "API",
   ]);
   return [headers, ...body].map((line) => line.map(csvCell).join(",")).join("\n");
 }
 
 function csvCell(value: unknown) {
-  const text = String(value ?? "");
+  const raw = String(value ?? "");
+  const text = /^[\s]*[=+\-@]|^[\t\r\n]/.test(raw) ? "'" + raw : raw;
   return `"${text.replace(/"/g, '""')}"`;
 }
 
@@ -1976,8 +1476,8 @@ function studentProfileFields(student: StudentProcessed) {
     { label: "Track", value: program?.track || "General" },
     { label: "Year Level", value: student.yearLevel || "Unspecified" },
     { label: "Last School Attended", value: student.lastSchoolName || "Unspecified" },
-    { label: "Municipality", value: student.municipality || "Laguna" },
-    { label: "Province", value: student.province || "Laguna" },
+    { label: "Municipality", value: student.municipality || "Unspecified" },
+    { label: "Province", value: student.province || "Unspecified" },
     { label: "Enrollment Date", value: formatSyncTime(new Date(student.enrollmentDate || student.syncedAt).getTime()) },
     { label: "Status", value: student.enrollmentStatus || "OE" },
     { label: "Imported Source", value: student.importedSource || "API" },
@@ -1998,12 +1498,12 @@ function StudentStat({
   actionLabel?: string;
 }) {
   const toneStyles = {
-    default: "border-border/60 bg-card/80 text-foreground",
-    emerald: "border-emerald-500/20 bg-card/80 text-foreground",
-    sky: "border-sky-500/20 bg-card/80 text-foreground",
+    default: "border-border/60 bg-card text-foreground",
+    emerald: "border-emerald-500/20 bg-card text-foreground",
+    sky: "border-sky-500/20 bg-card text-foreground",
     amber: "border-amber-500/30 bg-amber-500/[0.06] text-foreground",
-    violet: "border-violet-500/20 bg-card/80 text-foreground",
-    slate: "border-border/60 bg-card/80 text-foreground",
+    violet: "border-violet-500/20 bg-card text-foreground",
+    slate: "border-border/60 bg-card text-foreground",
   }[tone];
 
   if (onClick) {
@@ -2012,7 +1512,7 @@ function StudentStat({
         type="button"
         onClick={onClick}
         className={cn(
-          "group rounded-xl border px-3.5 py-2.5 text-left shadow-sm backdrop-blur-xl transition-all hover:border-amber-500/60 hover:bg-amber-500/15 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-amber-500/40 cursor-pointer",
+          "group rounded-xl border px-3.5 py-2.5 text-left transition-all hover:border-amber-500/60 hover:bg-amber-500/15 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-amber-500/40 cursor-pointer",
           toneStyles,
         )}
       >
@@ -2035,7 +1535,7 @@ function StudentStat({
   }
 
   return (
-    <div className={cn("rounded-xl border px-3.5 py-2.5 shadow-sm backdrop-blur-xl", toneStyles)}>
+    <div className={cn("rounded-xl border px-3.5 py-2.5", toneStyles)}>
       <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{title}</p>
       <p className="mt-1 text-2xl font-black font-mono tracking-tight text-foreground">{value.toLocaleString()}</p>
     </div>
@@ -2084,37 +1584,11 @@ function StudentStatusBadge({ status }: { status?: string | null }) {
 }
 
 function EditField({ label, onChange, value }: { label: string; onChange: (value: string) => void; value: string }) {
+  const id = useId();
   return (
     <div className="space-y-1">
-      <Label className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{label}</Label>
-      <Input className="h-9 border-border/60 bg-muted/30 text-sm text-foreground placeholder:text-muted-foreground" value={value} onChange={(event) => onChange(event.target.value)} />
+      <Label htmlFor={id} className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{label}</Label>
+      <Input id={id} className="h-9 border-border/60 bg-muted/30 text-sm text-foreground placeholder:text-muted-foreground" value={value} onChange={(event) => onChange(event.target.value)} />
     </div>
-  );
-}
-
-function StatMini({
-  title,
-  value,
-  sub,
-  icon,
-  warn,
-}: {
-  title: string;
-  value: string;
-  sub?: string;
-  icon: ReactNode;
-  warn?: boolean;
-}) {
-  return (
-    <Card className={cn("border border-border/60 bg-card/80 shadow-sm backdrop-blur-xl rounded-xl", warn && "border-amber-500/30 bg-amber-500/10")}>
-      <CardContent className="flex gap-2.5 p-3">
-        <span className="mt-0.5 shrink-0">{icon}</span>
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground truncate" title={title}>{title}</p>
-          <p className="text-[13px] font-extrabold font-mono tabular-nums text-foreground leading-tight mt-0.5" title={value}>{value}</p>
-          {sub ? <p className="truncate text-[10px] text-muted-foreground/80 mt-0.5" title={sub}>{sub}</p> : null}
-        </div>
-      </CardContent>
-    </Card>
   );
 }

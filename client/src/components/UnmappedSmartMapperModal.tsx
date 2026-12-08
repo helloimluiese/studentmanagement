@@ -15,8 +15,10 @@ import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SchoolNameAutocomplete } from "./SchoolNameAutocomplete";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { api } from "@shared/routes";
+import { refreshRegistryMapping } from "@/lib/gisRegistry";
+import { LAGUNA_CENTER, OSM_TILE_URL } from "@/lib/mapSettings";
 import type { SchoolRegistry } from "@shared/schema";
+import { hasCoordinates } from "@shared/schoolRegistry";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import {
@@ -75,6 +77,8 @@ export interface UnmappedSchoolGroup {
     locality: string;
   }>;
   consensusLocality: string;
+  consensusMunicipality?: string;
+  consensusProvince?: string;
   dominantStudentType: string;
   status: "ready_high" | "ambiguous_review" | "suggested_review" | "unresolved";
   ambiguityReason?: string;
@@ -92,6 +96,7 @@ interface PlanSummary {
   reviewStudents: number;
   unresolvedGroups: number;
   unresolvedStudents: number;
+  missingNameStudents: number;
   projectedMappedPercent: number;
 }
 
@@ -126,6 +131,7 @@ export function UnmappedSmartMapperModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [summary, setSummary] = useState<PlanSummary | null>(null);
+  const [googleGeocodingConfigured, setGoogleGeocodingConfigured] = useState(false);
   const [groups, setGroups] = useState<UnmappedSchoolGroup[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(new Set());
@@ -190,7 +196,8 @@ export function UnmappedSmartMapperModal({
   const runGeneratePlan = async (includeGoogleFallback: boolean) => {
     setPhase("scanning");
     setErrorMessage(null);
-    setProgress(includeGoogleFallback ? 25 : 40);
+    setProgress(0);
+    setSummary(null);
     setProgressLabel(
       includeGoogleFallback
         ? "Scanning unresolved schools with CAIR + Google Maps..."
@@ -202,11 +209,10 @@ export function UnmappedSmartMapperModal({
         includeGoogleFallback,
       });
       const data = await res.json();
-      setProgress(100);
-
       const nextGroups: UnmappedSchoolGroup[] = data.groups || [];
       setGroups(nextGroups);
       setSummary(data.summary || null);
+      setGoogleGeocodingConfigured(data.googleGeocodingConfigured === true);
 
       // Anti-Mis-Mapping Default: auto-check ONLY verified >=92% non-ambiguous matches
       const autoSafe = new Set<string>();
@@ -311,8 +317,7 @@ export function UnmappedSmartMapperModal({
         (g) =>
           selectedKeys.has(g.groupKey) &&
           g.proposal &&
-          Number.isFinite(g.proposal.latitude) &&
-          Number.isFinite(g.proposal.longitude),
+          hasCoordinates(g.proposal),
       ),
     [groups, selectedKeys],
   );
@@ -326,7 +331,7 @@ export function UnmappedSmartMapperModal({
     if (selectedGroupsToApply.length === 0) return;
 
     setPhase("applying");
-    setProgress(5);
+    setProgress(0);
     setErrorMessage(null);
 
     const CHUNK = 25;
@@ -338,7 +343,7 @@ export function UnmappedSmartMapperModal({
       for (let i = 0; i < selectedGroupsToApply.length; i += CHUNK) {
         const batch = selectedGroupsToApply.slice(i, i + CHUNK);
         setProgressLabel(
-          `Mapping batch ${Math.min(i + CHUNK, selectedGroupsToApply.length)} of ${selectedGroupsToApply.length} school groups...`,
+          `${i.toLocaleString()} of ${selectedGroupsToApply.length.toLocaleString()} school groups processed`,
         );
 
         const payloadItems = batch.map((g) => ({
@@ -377,7 +382,7 @@ export function UnmappedSmartMapperModal({
         totalSchoolsCreated += Number(data.schoolsCreated || 0);
 
         setProgress(
-          Math.min(98, Math.round(((i + batch.length) / selectedGroupsToApply.length) * 100)),
+          Math.round(((i + batch.length) / selectedGroupsToApply.length) * 100),
         );
       }
 
@@ -389,10 +394,7 @@ export function UnmappedSmartMapperModal({
       });
 
       // Refresh all live GIS & Registry queries
-      void queryClient.invalidateQueries({ queryKey: [api.gis.overview.path] });
-      void queryClient.invalidateQueries({ queryKey: [api.gis.processedStudents.path] });
-      void queryClient.invalidateQueries({ queryKey: [api.gis.mapData.path] });
-      void queryClient.invalidateQueries({ queryKey: [api.schoolRegistry.list.path] });
+      void refreshRegistryMapping(queryClient, "school");
       void queryClient.invalidateQueries({ queryKey: ["/api/imports/staging"] });
 
       setPhase("done");
@@ -413,7 +415,7 @@ export function UnmappedSmartMapperModal({
   };
 
   const showFloatingWidget =
-    minimized && !open && (isWorking || phase === "done" || phase === "error");
+    minimized && !open && phase !== "idle";
 
   return (
     <>
@@ -494,7 +496,7 @@ export function UnmappedSmartMapperModal({
 
                 <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300">
-                    Needs Pin / Lookup
+                    No verified match
                   </p>
                   <p className="text-lg font-black font-mono text-foreground">
                     {summary.unresolvedGroups.toLocaleString()}
@@ -526,9 +528,9 @@ export function UnmappedSmartMapperModal({
                     ? "Generating Verified Mapping Plan..."
                     : "Applying Verified Mappings..."}
                 </h3>
-                <p className="text-xs sm:text-sm text-muted-foreground">{progressLabel}</p>
+                <p role="status" className="text-xs sm:text-sm text-muted-foreground">{progressLabel}</p>
               </div>
-              <Progress value={progress} className="w-full max-w-md h-2" />
+              {phase === "applying" && <Progress aria-label="Applying school matches" value={progress} className="w-full max-w-md h-2" />}
             </div>
           )}
 
@@ -590,7 +592,7 @@ export function UnmappedSmartMapperModal({
                       },
                       {
                         id: "unresolved",
-                        label: `Needs Pin (${summary?.unresolvedGroups ?? 0})`,
+                        label: `No verified match (${summary?.unresolvedGroups ?? 0})`,
                       },
                     ] as const
                   ).map((tab) => (
@@ -626,7 +628,7 @@ export function UnmappedSmartMapperModal({
                       className="h-8 pl-8 text-xs"
                     />
                   </div>
-                  {(summary?.unresolvedGroups ?? 0) > 0 && (
+                  {(summary?.unresolvedGroups ?? 0) > 0 && googleGeocodingConfigured && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -638,19 +640,27 @@ export function UnmappedSmartMapperModal({
                       Google Scan ({Math.min(35, summary?.unresolvedGroups ?? 0)})
                     </Button>
                   )}
+                  {(summary?.unresolvedGroups ?? 0) > 0 && !googleGeocodingConfigured && (
+                    <span className="text-xs text-muted-foreground">Google Geocoding is unavailable.</span>
+                  )}
                 </div>
               </div>
+
+              {Boolean(summary?.missingNameStudents) && (
+                <p className="border-b px-6 py-2 text-sm text-muted-foreground">
+                  {summary?.missingNameStudents} records have no school name to scan. Use Edit match in the Unmapped table.
+                </p>
+              )}
 
               {/* Group List */}
               {groups.length === 0 ? (
                 <div className="flex-1 py-16 flex flex-col items-center justify-center text-center px-6">
                   <CheckCircle2 className="h-12 w-12 text-emerald-500 mb-2" />
                   <p className="font-semibold text-base text-foreground">
-                    100% Mapped — Zero Unmapped Students!
+                    No school names to scan
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Every active student record is linked to a verified feeder school with
-                    coordinates.
+                    The scan checks records with a school name. Use Needs pin to check coordinates for matched schools.
                   </p>
                 </div>
               ) : (
@@ -659,11 +669,7 @@ export function UnmappedSmartMapperModal({
                     {pagedGroups.map((group) => {
                       const isChecked = selectedKeys.has(group.groupKey);
                       const isConfirmed = confirmedKeys.has(group.groupKey);
-                      const hasValidProposal = Boolean(
-                        group.proposal &&
-                          Number.isFinite(group.proposal.latitude) &&
-                          Number.isFinite(group.proposal.longitude),
-                      );
+                      const hasValidProposal = group.proposal ? hasCoordinates(group.proposal) : false;
                       const isPinOpen = expandedPinKey === group.groupKey;
                       const isLinking = linkingGroupKey === group.groupKey;
 
@@ -682,27 +688,8 @@ export function UnmappedSmartMapperModal({
                                 checked={isChecked}
                                 onCheckedChange={(val) => {
                                   if (val && !hasValidProposal) {
-                                    // Seed a manual proposal & open the map pin editor instead of blocking with a disabled stop cursor
-                                    updateGroupProposal(
-                                      group.groupKey,
-                                      {
-                                        schoolName: group.rawSchoolName,
-                                        schoolType: "Public Senior High School",
-                                        sector: "Public",
-                                        barangay: "",
-                                        municipality:
-                                          group.consensusLocality.split(",")[0]?.trim() ||
-                                          "Biñan City",
-                                        province: "Laguna",
-                                        address: group.consensusLocality,
-                                        latitude: 14.3362,
-                                        longitude: 121.0805,
-                                        source: "Manual",
-                                        confidence: 100,
-                                      },
-                                      true,
-                                    );
                                     setExpandedPinKey(group.groupKey);
+                                    setLinkingGroupKey(null);
                                     return;
                                   }
                                   setSelectedKeys((prev) => {
@@ -849,28 +836,6 @@ export function UnmappedSmartMapperModal({
                                   size="sm"
                                   className="h-7 text-[11px] px-2.5 gap-1"
                                   onClick={() => {
-                                    if (!group.proposal) {
-                                      // Seed default Laguna center pin for manual placement
-                                      updateGroupProposal(
-                                        group.groupKey,
-                                        {
-                                          schoolName: group.rawSchoolName,
-                                          schoolType: "Public Senior High School",
-                                          sector: "Public",
-                                          barangay: "",
-                                          municipality:
-                                            group.consensusLocality.split(",")[0]?.trim() ||
-                                            "Biñan City",
-                                          province: "Laguna",
-                                          address: group.consensusLocality,
-                                          latitude: 14.3362,
-                                          longitude: 121.0805,
-                                          source: "Manual",
-                                          confidence: 100,
-                                        },
-                                        true,
-                                      );
-                                    }
                                     setExpandedPinKey(isPinOpen ? null : group.groupKey);
                                     setLinkingGroupKey(null);
                                   }}
@@ -939,9 +904,9 @@ export function UnmappedSmartMapperModal({
                           </div>
 
                           {/* Expandable Interactive Leaflet Pin Verifier / Editor */}
-                          {isPinOpen && group.proposal && (
+                          {isPinOpen && (
                             <div className="mt-3 rounded-xl border border-border/70 bg-card p-3 space-y-2.5">
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              {group.proposal && <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                 <Input
                                   value={group.proposal.schoolName}
                                   onChange={(e) =>
@@ -975,28 +940,36 @@ export function UnmappedSmartMapperModal({
                                   placeholder="Province"
                                   className="h-8 text-xs"
                                 />
-                              </div>
+                              </div>}
 
                               <div className="h-52 w-full overflow-hidden rounded-lg border border-border/60 relative">
                                 <MapContainer
-                                  center={[group.proposal.latitude, group.proposal.longitude]}
-                                  zoom={14}
+                                  center={group.proposal ? [group.proposal.latitude, group.proposal.longitude] : LAGUNA_CENTER}
+                                  zoom={group.proposal ? 14 : 11}
                                   style={{ height: "100%", width: "100%" }}
                                 >
                                   <TileLayer
                                     attribution="&copy; OpenStreetMap"
-                                    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                                    url={OSM_TILE_URL}
                                   />
-                                  <Marker
+                                  {group.proposal && <Marker
                                     position={[group.proposal.latitude, group.proposal.longitude]}
                                     icon={pinIcon}
-                                  />
+                                  />}
                                   <MapClickPin
                                     onPick={(lat, lng) =>
                                       updateGroupProposal(
                                         group.groupKey,
                                         {
-                                          ...group.proposal!,
+                                          ...(group.proposal ?? {
+                                            schoolName: group.rawSchoolName,
+                                            schoolType: "Public Senior High School",
+                                            sector: "Public",
+                                            barangay: "",
+                                            municipality: group.consensusMunicipality ?? "",
+                                            province: group.consensusProvince ?? "",
+                                            address: [group.consensusMunicipality, group.consensusProvince].filter(Boolean).join(", "),
+                                          }),
                                           latitude: lat,
                                           longitude: lng,
                                           source: "Manual",
@@ -1009,11 +982,11 @@ export function UnmappedSmartMapperModal({
                                 </MapContainer>
                               </div>
                               <p className="text-[11px] text-muted-foreground">
-                                Click anywhere on the map to move the pin · Coordinates:{" "}
-                                <strong className="font-mono">
-                                  {group.proposal.latitude.toFixed(6)},{" "}
-                                  {group.proposal.longitude.toFixed(6)}
-                                </strong>
+                                {group.proposal ? (
+                                  <>Click the map to move the pin · <strong className="font-mono">
+                                    {group.proposal.latitude.toFixed(6)}, {group.proposal.longitude.toFixed(6)}
+                                  </strong></>
+                                ) : "Click the school's location on the map to place a pin."}
                               </p>
                             </div>
                           )}
@@ -1100,12 +1073,15 @@ export function UnmappedSmartMapperModal({
               <div className="min-w-0">
                 <p className="truncate text-xs font-semibold text-foreground">
                   {phase === "scanning" && "Scanning Unmapped Schools..."}
+                  {phase === "ready" && "School match scan complete"}
                   {phase === "applying" && "Auto-Mapping Students..."}
                   {phase === "done" && "Smart Mapping Complete"}
                   {phase === "error" && "Smart Mapping Error"}
                 </p>
                 <p className="truncate text-[11px] text-muted-foreground">
-                  {isWorking && `${progressLabel || "Processing"} · ${progress}%`}
+                  {phase === "scanning" && progressLabel}
+                  {phase === "applying" && `${progressLabel} · ${progress}%`}
+                  {phase === "ready" && `${groups.length.toLocaleString()} groups ready to review`}
                   {phase === "done" &&
                     appliedStats &&
                     `Mapped ${appliedStats.resolvedStudents.toLocaleString()} students`}
@@ -1138,9 +1114,9 @@ export function UnmappedSmartMapperModal({
             </div>
           </div>
 
-          {isWorking && (
+          {phase === "applying" && (
             <div className="mt-2.5">
-              <Progress value={progress} className="h-1.5" />
+              <Progress aria-label="Applying school matches" value={progress} className="h-1.5" />
             </div>
           )}
         </div>

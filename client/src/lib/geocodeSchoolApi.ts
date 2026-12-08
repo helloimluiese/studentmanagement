@@ -2,7 +2,9 @@ import { api, type GeocodeSchoolResponse } from "@shared/routes";
 
 export interface GeocodeSchoolRequest {
   schoolName: string;
+  registryId?: number;
   municipality?: string | null;
+  province?: string | null;
 }
 
 function readErrorMessage(payload: unknown, fallback: string): string {
@@ -14,15 +16,17 @@ function readErrorMessage(payload: unknown, fallback: string): string {
 }
 
 /** Build a clean JSON body — omits empty municipality so the API can do name-only lookup. */
-export function buildGeocodeRequestBody(input: GeocodeSchoolRequest): { name: string; municipality?: string } {
+export function buildGeocodeRequestBody(input: GeocodeSchoolRequest): { name: string; registryId?: number; municipality?: string; province?: string } {
   const name = input.schoolName?.trim() ?? "";
   if (name.length < 2) {
     throw new Error("School name is required");
   }
 
   const municipality = input.municipality?.trim();
-  const body: { name: string; municipality?: string } = { name };
+  const body: { name: string; registryId?: number; municipality?: string; province?: string } = { name };
+  if (input.registryId !== undefined) body.registryId = input.registryId;
   if (municipality) body.municipality = municipality;
+  if (input.province?.trim()) body.province = input.province.trim();
   return body;
 }
 
@@ -66,7 +70,7 @@ export async function requestGeocodeSchoolOrThrow(
 ): Promise<GeocodeSchoolResponse> {
   const result = await requestGeocodeSchool(input);
   if (!result) {
-    throw new Error("No coordinates found for this school.");
+    throw new Error("No verified pin found. Check the school name and location, or enter coordinates manually.");
   }
   return result;
 }

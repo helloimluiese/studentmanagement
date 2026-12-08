@@ -1,5 +1,4 @@
 import type { SchoolRegistry, StudentProcessed } from "./schema";
-import { normalizeSchoolName } from "./schoolRegistry";
 import { cleanRawText, damerauLevenshtein } from "./textNormalization";
 
 export const ALL_PROGRAM_FILTER = "all";
@@ -389,24 +388,18 @@ export function getProgramDistribution(
 
 export function buildSchoolProgramDistribution(
   schools: SchoolRegistry[],
-  processedStudents: StudentProcessed[],
+  processedStudents: (StudentProcessed & { resolvedSchoolRegistryId?: number | null })[],
   filters: ProgramFilters,
   isActiveStudent: (student: StudentProcessed) => boolean,
 ) {
   const distributionBySchoolRegistry = new Map<number, Map<string, ProgramDistributionEntry>>();
   const filteredCountBySchoolRegistry = new Map<number, number>();
   const totalCountBySchoolRegistry = new Map<number, number>();
-  const schoolByNormalizedName = new Map<string, SchoolRegistry>();
-
-  for (const school of schools) {
-    const normalized = normalizeSchoolName(school.normalizedSchoolName || school.schoolName);
-    if (normalized && !schoolByNormalizedName.has(normalized)) {
-      schoolByNormalizedName.set(normalized, school);
-    }
-  }
+  const schoolsById = new Map(schools.map(school => [school.id, school]));
 
   for (const student of processedStudents.filter(isActiveStudent)) {
-    const school = schoolByNormalizedName.get(normalizeSchoolName(student.lastSchoolName));
+    const id = student.resolvedSchoolRegistryId === undefined ? student.schoolRegistryId : student.resolvedSchoolRegistryId;
+    const school = id == null ? undefined : schoolsById.get(id);
     if (!school) continue;
 
     totalCountBySchoolRegistry.set(school.id, (totalCountBySchoolRegistry.get(school.id) || 0) + 1);

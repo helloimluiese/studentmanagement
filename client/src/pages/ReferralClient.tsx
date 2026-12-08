@@ -3,15 +3,16 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { api, buildUrl } from "@shared/routes";
 import { queryClient } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertReferralSchema, insertStudentSchema, type Referral, type ReferralInput, type StudentInput, type Student } from "@shared/schema";
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
-import { Clock3, LogIn, CheckCircle2, Copy, UserCheck, UserPlus, XCircle } from "lucide-react";
+import { Clock3, CheckCircle2, Copy, UserCheck, UserPlus, XCircle } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 
@@ -95,7 +96,7 @@ export default function ReferralClient() {
     onSuccess: (data) => {
       setStudent(data);
       referralForm.setValue("referrerId", data.id);
-      toast({ title: "Verified Student", description: `Welcome, ${data.name}!` });
+      toast({ title: "Verified Student", description: "Referral history is ready." });
     },
     onError: (error: Error) => {
       toast({ variant: "destructive", title: "Verification Failed", description: error.message });
@@ -200,27 +201,26 @@ export default function ReferralClient() {
 
   if (!student) {
     return (
-      <div className="min-h-screen w-full bg-background flex items-center justify-center p-4">
-        <Card className="w-full max-w-md shadow-2xl">
+      <main className="workspace-public workspace-public-form" aria-labelledby="referral-portal-title">
+        <section className="workspace-public-panel workspace-reveal max-w-md p-6 sm:p-8">
           <Tabs defaultValue="login">
-            <CardHeader className="text-center pb-2">
-              <div className="mx-auto bg-primary/10 w-16 h-16 rounded-full flex items-center justify-center mb-4">
-                <LogIn className="w-8 h-8 text-primary" />
-              </div>
-              <CardTitle className="text-2xl">Trimex Referral Portal</CardTitle>
-              <CardDescription>Register, share your code, and track referred students</CardDescription>
-              <TabsList className="grid w-full grid-cols-2 mt-4">
-                <TabsTrigger value="login">Verified Student</TabsTrigger>
-                <TabsTrigger value="public">Non-Student / Public</TabsTrigger>
+            <header className="mb-6 flex flex-col items-center gap-2 text-center">
+              <img className="workspace-brand-icon size-9" src="/favicon.ico?v=original" alt="" width={36} height={36} />
+              <h1 id="referral-portal-title" className="text-2xl font-semibold tracking-tight">Trimex Referral Portal</h1>
+              <TabsList className="mt-3 grid h-11 w-full grid-cols-2 rounded-xl">
+                <TabsTrigger className="rounded-lg data-[state=active]:text-primary" value="login">Student</TabsTrigger>
+                <TabsTrigger className="rounded-lg data-[state=active]:text-primary" value="public">Public referral</TabsTrigger>
               </TabsList>
-            </CardHeader>
-            <CardContent className="pt-4">
+            </header>
+            <div>
               <TabsContent value="login" className="space-y-6 m-0">
                 {!isRegistering ? (
                   <form onSubmit={loginForm.handleSubmit((d) => loginMutation.mutate(d.studentNumber))} className="space-y-4">
                     <div className="space-y-2">
+                      <Label htmlFor="referral-login-student-number">Student number</Label>
                       <Input
                         id="referral-login-student-number"
+                        required
                         autoComplete="username"
                         placeholder="Student Number (e.g. 2024-XXXXX)"
                         {...loginForm.register("studentNumber")}
@@ -231,7 +231,7 @@ export default function ReferralClient() {
                     </Button>
                     <div className="text-center">
                       <button type="button" onClick={() => setIsRegistering(true)} className="text-sm text-primary hover:underline">
-                        Not yet registered? Register here.
+                        Register for a referral code
                       </button>
                     </div>
                   </form>
@@ -249,7 +249,7 @@ export default function ReferralClient() {
                       </Button>
                       <div className="text-center">
                         <button type="button" onClick={() => setIsRegistering(false)} className="text-sm text-muted-foreground hover:underline">
-                          Already registered? Back to Login.
+                          Back to student sign-in
                         </button>
                       </div>
                     </form>
@@ -300,22 +300,22 @@ export default function ReferralClient() {
                   </form>
                 </Form>
               </TabsContent>
-            </CardContent>
+            </div>
           </Tabs>
-        </Card>
-      </div>
+        </section>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen w-full bg-slate-50 p-4 md:p-8">
+    <div className="workspace-public h-full w-full overflow-y-auto p-4 md:p-8">
       <div className="mx-auto max-w-6xl space-y-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">Welcome, {student.name}!</h1>
-            <p className="text-muted-foreground">Submit referrals, share your code, and track each lead through admissions review.</p>
+            <h1 className="text-2xl font-semibold tracking-tight">Referrals</h1>
+            <p className="text-sm text-muted-foreground">{student.name}</p>
           </div>
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-primary/20 bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-4 rounded-lg border border-primary/20 bg-card p-4 shadow-sm">
             <div>
               <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Your Referral Code</p>
               <p className="text-2xl font-black text-primary tracking-tight">{student.referralCode}</p>
@@ -338,7 +338,6 @@ export default function ReferralClient() {
           <Card className="rounded-lg border-slate-200 shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><UserPlus className="w-5 h-5 text-primary" /> New Referral</CardTitle>
-              <CardDescription>Submit one candidate per referral so admissions can review clearly.</CardDescription>
             </CardHeader>
             <CardContent>
               <Form {...referralForm}>
@@ -363,7 +362,6 @@ export default function ReferralClient() {
           <Card className="rounded-lg border-slate-200 shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><Clock3 className="w-5 h-5 text-primary" /> Referral Status</CardTitle>
-              <CardDescription>Admissions will move each referral from pending to approved or rejected.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {studentReferrals.length === 0 ? (
@@ -371,7 +369,7 @@ export default function ReferralClient() {
                   No referrals yet. Submit a candidate or share your code with someone applying to Trimex.
                 </div>
               ) : studentReferrals.map((referral) => (
-                <div key={referral.id} className="rounded-lg border border-slate-200 bg-white p-3">
+                <div key={referral.id} className="rounded-lg border border-slate-200 bg-card p-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="font-semibold">{referral.referredName}</p>
@@ -383,10 +381,6 @@ export default function ReferralClient() {
                 </div>
               ))}
 
-              <div className="rounded-lg border border-primary/15 bg-primary/5 p-4 text-sm">
-                <p className="font-semibold text-primary">Logical flow</p>
-                <p className="mt-1 text-muted-foreground">Share code, submit candidate, admissions follow-up, then approval after qualification.</p>
-              </div>
             </CardContent>
           </Card>
         </div>

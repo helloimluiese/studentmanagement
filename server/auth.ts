@@ -12,6 +12,7 @@ import { getEnv } from "./env";
 import { authLimiter } from "./security";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { canAccessStaffPage, type StaffPage } from "@shared/staffAccess";
 
 declare global {
   namespace Express {
@@ -128,7 +129,7 @@ export function setupAuth(app: Express) {
           if (loginErr) return next(loginErr);
           return res.json({
             message: "Logged in successfully",
-            user: { id: user.id, username: user.username, role: user.role },
+            user: { id: user.id, username: user.username, role: user.role, staffPages: user.staffPages },
           });
         });
       });
@@ -155,7 +156,7 @@ export function setupAuth(app: Express) {
       return res.status(401).json({ message: "Not authenticated" });
     }
     const user = req.user as SelectUser;
-    res.json({ id: user.id, username: user.username, role: user.role });
+    res.json({ id: user.id, username: user.username, role: user.role, staffPages: user.staffPages });
   });
 }
 
@@ -177,4 +178,11 @@ export function isStaffOrAdmin(req: Request, res: Response, next: NextFunction) 
     return next();
   }
   res.status(403).json({ message: "Forbidden: staff access required." });
+}
+
+export function requireStaffPage(page: StaffPage) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.user && canAccessStaffPage(req.user, page)) return next();
+    res.status(403).json({ message: "This page is disabled for your staff account." });
+  };
 }

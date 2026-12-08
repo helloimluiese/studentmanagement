@@ -34,7 +34,7 @@ const HEADER_ALIASES = {
 };
 
 const IMPORT_SOURCE = "Imported Excel";
-const GEOCODE_CACHE_KEY = "trimex-school-geocode-cache-v1";
+const GEOCODE_CACHE_KEY = "trimex-school-geocode-cache-v2";
 
 export function buildSchoolFuse(schools: SchoolRegistry[] = []) {
   return new Fuse(schools, {
@@ -158,17 +158,17 @@ export async function geocodeMissingSchools(
     const cacheKey = getGeocodeCacheKey(row);
     const geocoded = sessionCache.get(cacheKey) || await geocodeSchool(row);
     sessionCache.set(cacheKey, geocoded);
-    const hasGeocodedCoordinates = hasNumber(geocoded.latitude) && hasNumber(geocoded.longitude);
+    const hasGeocodedCoordinates = hasCoordinates(geocoded);
 
     processed[index] = {
       ...row,
       ...geocoded,
-      source: hasGeocodedCoordinates ? "Google/Geocoding Auto-Locate" : row.source,
+      source: hasGeocodedCoordinates ? "Verified school lookup" : row.source,
       importStatus: (hasGeocodedCoordinates ? "Auto-Located" : "Missing Coordinates") as any,
       isActive: hasGeocodedCoordinates,
       // isActive: false,
       issues: hasGeocodedCoordinates
-        ? [...row.issues, "Coordinates auto-located with Google Geocoding or fallback geocoder."]
+        ? [...row.issues.filter(issue => issue !== "Missing coordinates." && issue !== "Coordinates still need review."), "Verified coordinates found."]
         : [...row.issues, "Coordinates still need review."],
     };
 
@@ -275,23 +275,17 @@ async function geocodeSchool(row: SchoolImportPreview): Promise<{ latitude: numb
   const cache = loadGeocodeCache();
   const cacheKey = getGeocodeCacheKey(row);
   const cached = cache[cacheKey];
-  if (cached) return cached;
+  if (cached && hasCoordinates(cached)) return cached;
 
   try {
     const municipality = row.municipality?.trim() || undefined;
-    const result = await requestGeocodeSchool({ schoolName: (row.schoolName || ''), municipality });
-    if (!result) {
-      cache[cacheKey] = { latitude: null, longitude: null };
-      saveGeocodeCache(cache);
-      return { latitude: null, longitude: null };
-    }
+    const result = await requestGeocodeSchool({ schoolName: row.schoolName || "", municipality, province: row.province });
+    if (!result || !hasCoordinates(result)) return { latitude: null, longitude: null };
     cache[cacheKey] = { latitude: result.latitude, longitude: result.longitude };
     saveGeocodeCache(cache);
     return { latitude: result.latitude, longitude: result.longitude };
   } catch (error) {
     console.warn("[geocode] school import lookup failed:", error);
-    cache[cacheKey] = { latitude: null, longitude: null };
-    saveGeocodeCache(cache);
     return { latitude: null, longitude: null };
   }
 }
@@ -301,7 +295,7 @@ function sleep(ms: number) {
 }
 
 function getGeocodeCacheKey(row: SchoolImportPreview) {
-  return normalizeSchoolName(`${row.schoolName} ${row.municipality || "Laguna"}`);
+  return JSON.stringify([normalizeSchoolName(row.schoolName || ""), row.municipality?.trim(), row.province?.trim()]);
 }
 
 function hasNumber(value: number | null | undefined): value is number {

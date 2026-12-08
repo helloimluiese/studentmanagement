@@ -1,314 +1,194 @@
 import Fuse from "fuse.js";
-import { normalizeSchoolName } from "@shared/schoolRegistry";
-import { cleanRawText, computeTypoSimilarity } from "@shared/textNormalization";
-import { type SchoolRegistry, type SchoolAlias, schoolMatchHistory } from "@shared/schema";
-import { getDb } from "./db";
-import { eq } from "drizzle-orm";
+import { normalizeMunicipality, normalizeSchoolName } from "@shared/schoolRegistry";
+import { cleanRawText, computeTypoSimilarity, damerauLevenshtein } from "@shared/textNormalization";
+import { addToIndex, normalizeGeography, normalizeTrailingNumber, sameNumberedIdentity, type ResolutionStatus } from "@shared/entityResolution";
+import type { SchoolRegistry, SchoolAlias } from "@shared/schema";
 
 export type MatchResult = {
   status: "matched" | "unmatched" | "suggested";
   school: SchoolRegistry | null;
   suggestions?: SchoolRegistry[];
-  matchType?: "exact" | "alias" | "normalized" | "historical" | "address" | "municipality" | "province" | "program" | "fuzzy" | "acronym";
+  matchType?: "identifier" | "exact" | "alias" | "normalized" | "historical" | "address" | "municipality" | "province" | "program" | "fuzzy" | "acronym" | "override";
   confidence?: number;
+  resolutionStatus?: ResolutionStatus;
+  reason?: string;
+  normalizedInput?: string;
+  candidateScores?: Array<{ id: number; score: number }>;
+};
+
+export interface SchoolMatchContext {
+  schoolId?: string | null;
+  schoolRegistryId?: number | null;
+  schoolMunicipality?: string | null;
+  schoolProvince?: string | null;
+  address?: string | null;
+  municipality?: string | null;
+  province?: string | null;
+  program?: string | null;
+}
+
+const trigrams = (value: string) => new Set(Array.from({ length: Math.max(0, value.length - 2) }, (_, i) => value.slice(i, i + 3)));
+const nameKey = (name: string) => normalizeTrailingNumber(normalizeSchoolName(name));
+const schoolCodeKey = (value?: string | null) => {
+  const code = value?.trim().toLowerCase() ?? "";
+  return code.match(/^(?:deped[\s-]?)?(\d{6})(?:\.0+)?$/)?.[1] ?? code;
+};
+const explicitCampus = (name: string) => /\b(?:campus|branch)\b/i.test(cleanRawText(name));
+const campusIdentity = (name: string) => {
+  const tokens = cleanRawText(name).toLowerCase().split(" ");
+  return tokens.filter(word => /^(main|annex|extension|standalone)$/.test(word)).sort().join(" ");
 };
 
 export class SchoolMatchingEngine {
-  private registry: SchoolRegistry[];
-  private normalizedMap: Map<string, SchoolRegistry[]>;
-  private aliasMap: Map<string, SchoolRegistry>;
-  private acronymMap: Map<string, SchoolRegistry[]>;
-  private fuse: Fuse<SchoolRegistry>;
+  private readonly ids = new Map<number, SchoolRegistry>();
+  private readonly officialIds = new Map<string, SchoolRegistry[]>();
+  private readonly normalizedMap = new Map<string, SchoolRegistry[]>();
+  private readonly aliasMap = new Map<string, SchoolRegistry[]>();
+  private readonly acronymMap = new Map<string, SchoolRegistry[]>();
+  private readonly trigramIndex = new Map<string, SchoolRegistry[]>();
+  private readonly keys = new Map<number, string>();
+  private readonly resultCache = new Map<string, MatchResult>();
+  private readonly fuse: Fuse<SchoolRegistry>;
 
   constructor(schools: SchoolRegistry[], aliases: SchoolAlias[]) {
-    this.registry = schools;
-    this.normalizedMap = new Map();
-    this.aliasMap = new Map();
-    this.acronymMap = new Map();
-
+    schools = schools.filter(school => school.isActive !== false && !school.deletedAt && school.schoolType?.toLowerCase() !== "barangay");
     for (const school of schools) {
-      const key = normalizeSchoolName(school.schoolName);
-      const candidates = this.normalizedMap.get(key) ?? [];
-      candidates.push(school);
-      this.normalizedMap.set(key, candidates);
-      
-      const acronyms = this.getAcronyms(school.schoolName, school.municipality);
-      for (const acronym of acronyms) {
-        if (!this.acronymMap.has(acronym)) {
-          this.acronymMap.set(acronym, []);
-        }
-        // Avoid duplicate school entries for the same acronym
-        if (!this.acronymMap.get(acronym)!.some(s => s.id === school.id)) {
-          this.acronymMap.get(acronym)!.push(school);
-        }
-      }
+      this.ids.set(school.id, school);
+      const code = schoolCodeKey(school.schoolId);
+      if (code) addToIndex(this.officialIds, code, school);
+      const key = nameKey(school.schoolName);
+      this.keys.set(school.id, key);
+      if (key) addToIndex(this.normalizedMap, key, school);
+      for (const gram of trigrams(key)) addToIndex(this.trigramIndex, gram, school);
+      const words = cleanRawText(school.schoolName).split(" ");
+      const initials = (tokens: string[]) => tokens.map(word => word[0]).join("").toUpperCase();
+      const acronyms = new Set([initials(words), initials(words.filter(word =>
+        !/^(of|the|and|in|at|for|to|on|de|del|dela|la|ng|sa|inc|campus|branch)$/i.test(word)))]);
+      for (const acronym of acronyms) if (acronym.length >= 2) addToIndex(this.acronymMap, acronym, school);
     }
-
-    const schoolsById = new Map(schools.map(school => [school.id, school]));
     for (const alias of aliases) {
-      const school = schoolsById.get(alias.schoolRegistryId);
-      if (school) {
-        this.aliasMap.set(alias.normalizedAlias, school);
+      const school = this.ids.get(alias.schoolRegistryId);
+      const key = nameKey(alias.aliasName);
+      if (school && key && alias.confidence === 100 && alias.verificationStatus === "verified") {
+        addToIndex(this.aliasMap, key, school);
       }
     }
-
-    this.fuse = new Fuse(schools, {
-      keys: [
-        { name: "schoolName", weight: 0.75 },
-        { name: "normalizedSchoolName", weight: 0.2 },
-      ],
-      threshold: 0.4,
-      includeScore: true,
-      minMatchCharLength: 3,
-    });
+    this.fuse = new Fuse(schools, { keys: ["schoolName", "normalizedSchoolName"], threshold: 0.4, minMatchCharLength: 3 });
   }
 
-  private matchName(rawName: string): MatchResult | undefined {
-    const normalized = normalizeSchoolName(rawName);
-    if (!normalized) return;
-    const candidates = this.normalizedMap.get(normalized) ?? [];
-    if (candidates.length > 1) {
-      return { status: "suggested", school: null, suggestions: candidates };
-    }
-    const [school] = candidates;
-    if (school) {
-      const exact = school.schoolName.toLowerCase() === rawName.toLowerCase();
-      return { status: "matched", school, matchType: exact ? "exact" : "normalized", confidence: exact ? 100 : 95 };
-    }
-    const alias = this.aliasMap.get(normalized);
-    if (alias) return { status: "matched", school: alias, matchType: "alias", confidence: 95 };
-  }
-
-  /**
-   * Return fuzzy suggestions from the internal Fuse index.
-   * This keeps the Fuse usage encapsulated and avoids touching private fields from outside.
-   */
   public suggestions(query: string, limit = 5): SchoolRegistry[] {
-    if (!query) return [];
-    const results = this.fuse.search(query, { limit });
-    return results.map(r => r.item);
+    return query ? this.fuse.search(query, { limit }).map(result => result.item) : [];
   }
 
-  private getAcronyms(name: string, municipality?: string | null): string[] {
-    const cleanName = name.replace(/\([^)]*\)/g, "").trim();
-    const words = cleanName.split(/[\s-]+/).filter(Boolean);
-    const ACRONYM_STOP_WORDS = new Set([
-      "of", "the", "and", "in", "at", "for", "to", "on", "de", "del", "dela", "la",
-      "ng", "sa", "inc", "incorporated", "corp", "corporation",
-    ]);
-    const BRANCH_WORDS = new Set(["campus", "branch", "main", "annex", "extension", "standalone"]);
-
-    const getAcr = (wordList: string[]) =>
-      wordList
-        .map((w) => {
-          const m = w.match(/^[A-Za-z]/);
-          return m ? m[0].toUpperCase() : "";
-        })
-        .join("");
-
-    // 1. All words (legacy)
-    const fullAcronym = getAcr(words);
-
-    // 2. Skip connector stop-words ("University of Perpetual Help System" -> "UPHS", "Polytechnic University of the Philippines" -> "PUP")
-    const noStopWords = words.filter((w) => !ACRONYM_STOP_WORDS.has(w.toLowerCase()));
-    const stopSkippedAcronym = getAcr(noStopWords);
-
-    // 3. Skip connector stop-words AND branch/municipality words
-    const muniWords = new Set(
-      (municipality || "")
-        .toLowerCase()
-        .split(/[\s-]+/)
-        .filter((w) => w.length >= 3),
-    );
-    const coreInstitutionWords = noStopWords.filter((w) => {
-      const lower = w.toLowerCase();
-      return !BRANCH_WORDS.has(lower) && !muniWords.has(lower);
-    });
-    const coreAcronym = getAcr(coreInstitutionWords);
-
-    return Array.from(new Set([fullAcronym, stopSkippedAcronym, coreAcronym])).filter(
-      (a) => a.length >= 2,
-    );
+  public async matchAsync(rawName: string, context?: SchoolMatchContext): Promise<MatchResult> {
+    return this.match(rawName, context);
   }
 
-  public async matchAsync(rawName: string, metadata?: { address?: string; municipality?: string; province?: string; program?: string }): Promise<MatchResult> {
-    if (!rawName) return { status: "unmatched", school: null };
+  public match(rawName: string, context: SchoolMatchContext = {}): MatchResult {
+    const municipality = normalizeMunicipality(context.schoolMunicipality);
+    const province = normalizeGeography(context.schoolProvince);
+    const key = nameKey(rawName);
+    const cacheKey = JSON.stringify([rawName.trim(), municipality, province, context.schoolRegistryId, context.schoolId]);
+    const cached = this.resultCache.get(cacheKey);
+    if (cached) return cached;
+    const inScope = (school: SchoolRegistry) => (!municipality || normalizeMunicipality(school.municipality) === municipality) &&
+      (!province || normalizeGeography(school.province) === province);
+    const finish = (resolutionStatus: ResolutionStatus, reason: string, matchType?: MatchResult["matchType"],
+      ranked: Array<{ school: SchoolRegistry; score: number }> = []): MatchResult => {
+      const matched = resolutionStatus === "confirmed" || resolutionStatus === "high_confidence";
+      const result: MatchResult = {
+        status: matched ? "matched" : ranked.length ? "suggested" : "unmatched",
+        school: matched ? ranked[0].school : null, matchType, resolutionStatus, reason, normalizedInput: key,
+        confidence: ranked[0]?.score,
+        suggestions: matched ? undefined : ranked.slice(0, 5).map(item => item.school),
+        candidateScores: ranked.slice(0, 5).map(item => ({ id: item.school.id, score: item.score })),
+      };
+      if (this.resultCache.size >= 4000) this.resultCache.clear();
+      this.resultCache.set(cacheKey, result);
+      return result;
+    };
+    const deterministic = (rows: SchoolRegistry[], method: MatchResult["matchType"]) => {
+      const unique = [...new Map(rows.map(school => [school.id, school])).values()].sort((a, b) => a.id - b.id);
+      const scoped = unique.filter(inScope);
+      if (!scoped.length) return finish("unmatched", unique.length ? "conflicting_school_geography" : "unknown_identifier",
+        method, unique.map(school => ({ school, score: 100 })));
+      const ranked = scoped.map(school => ({ school, score: 100 }));
+      return scoped.length === 1 ? finish("confirmed", "unique_canonical_candidate", method, ranked)
+        : finish("ambiguous", "multiple_canonical_candidates", method, ranked);
+    };
 
-    const nameMatch = this.matchName(rawName);
-    if (nameMatch) return nameMatch;
-
-    // 4. Acronym Match (70-90%)
-    // Allow inputs like "CGC Binan" or "CGC - Binan"
-    const parts = rawName.split(/[\s-]+/);
-    const potentialAcronym = parts[0].toUpperCase().replace(/[^A-Z]/g, '');
-    const potentialBranch = parts.slice(1).join(' ').trim().toLowerCase();
-
-    // Also consider the entire string as a potential acronym
-    const fullAcronym = rawName.toUpperCase().replace(/[^A-Z]/g, '');
-    
-    // We only try acronym matching if the potential acronym or full acronym looks like one (2-10 chars)
-    const validPotentialAcronym = potentialAcronym.length >= 2 && potentialAcronym.length <= 10;
-    const validFullAcronym = fullAcronym.length >= 2 && fullAcronym.length <= 10 && rawName.length <= 15;
-
-    if (validPotentialAcronym || validFullAcronym) {
-      let matchedSchools: SchoolRegistry[] = [];
-      let usedBranch = false;
-      
-      if (validPotentialAcronym) {
-        const matches = this.acronymMap.get(potentialAcronym) || [];
-        // If there's a branch part, prioritize schools that match the branch
-        if (potentialBranch && matches.length > 0) {
-           const branchMatches = matches.filter(s => {
-             const muni = s.municipality?.toLowerCase() || "";
-             const name = s.schoolName.toLowerCase();
-             return (muni && (muni.includes(potentialBranch) || potentialBranch.includes(muni))) || name.includes(potentialBranch);
-           });
-           if (branchMatches.length > 0) {
-             matchedSchools = branchMatches;
-             usedBranch = true;
-           } else {
-             // We had a branch but it didn't match. We can still consider the acronym matches.
-             matchedSchools = matches;
-           }
-        } else if (matches.length > 0) {
-           matchedSchools = matches;
+    if (context.schoolRegistryId != null || context.schoolId?.trim()) {
+      const internal = context.schoolRegistryId != null ? this.ids.get(context.schoolRegistryId) : undefined;
+      const official = this.officialIds.get(schoolCodeKey(context.schoolId)) ?? [];
+      const rows = context.schoolRegistryId == null ? official
+        : internal && (!context.schoolId?.trim() || official.some(school => school.id === internal.id)) ? [internal] : [];
+      if (context.schoolRegistryId == null && !rows.length && key) {
+        const byName = this.match(rawName, { ...context, schoolId: null });
+        const ranked = (byName.candidateScores ?? []).flatMap(({ id, score }) => {
+          const school = this.ids.get(id);
+          return school ? [{ school, score }] : [];
+        });
+        if (municipality && byName.school && byName.matchType === "alias") {
+          return finish("confirmed", "verified_alias_with_locality", "alias", ranked);
         }
+        return finish(ranked.length ? "low_confidence" : "unmatched", "unknown_identifier", "identifier", ranked);
       }
-      
-      if (matchedSchools.length === 0 && validFullAcronym) {
-        matchedSchools = this.acronymMap.get(fullAcronym) || [];
-        usedBranch = false;
+      const named = context.schoolRegistryId == null && rows.length ? (this.normalizedMap.get(key) ?? []).filter(inScope) : [];
+      if (named.length && !named.some(school => rows.some(row => row.id === school.id))) {
+        return finish("ambiguous", "identifier_conflicts_with_name", "identifier", named.map(school => ({ school, score: 100 })));
       }
-      
-      // If we didn't match the branch but the user provided a long branch name, this is likely a false positive acronym match
-      if (matchedSchools.length > 0 && !usedBranch && potentialBranch && potentialBranch.length > 5 && !validFullAcronym) {
-        matchedSchools = [];
-      }
+      return deterministic(rows, "identifier");
+    }
+    if (!key || key.length > 250 || /^(?:NONE|UNKNOWN|NA|N A|NULL|NOT APPLICABLE|NO PREVIOUS SCHOOL)$/.test(key)) {
+      return finish("missing_invalid", "missing_or_invalid_school");
+    }
+    const campus = explicitCampus(rawName);
+    const canonical = this.normalizedMap.get(key)?.filter(school => !campus || explicitCampus(school.schoolName));
+    if (canonical?.length) {
+      const exact = canonical.length === 1 && cleanRawText(canonical[0].schoolName).toLowerCase() === cleanRawText(rawName).toLowerCase();
+      return deterministic(canonical, exact ? "exact" : "normalized");
+    }
+    const aliases = this.aliasMap.get(key);
+    if (aliases?.length) return deterministic(aliases, "alias");
 
-      if (matchedSchools.length > 0) {
-        let confidence = usedBranch ? 90 : 85;
-        let matchedSchool = matchedSchools[0];
-        
-        if (matchedSchools.length > 1) {
-           confidence = 70; // lower confidence for collision
-           
-           if (metadata?.municipality) {
-             const byMuni = matchedSchools.filter(s => s.municipality?.toLowerCase() === metadata.municipality?.toLowerCase());
-             if (byMuni.length === 1) {
-               matchedSchool = byMuni[0];
-               confidence = usedBranch ? 90 : 85; // restored confidence
-             } else if (byMuni.length > 1) {
-                return { status: "suggested", school: null, suggestions: byMuni, confidence };
-             } else {
-               return { status: "suggested", school: null, suggestions: matchedSchools, confidence };
-             }
-           } else {
-             return { status: "suggested", school: null, suggestions: matchedSchools, confidence };
-           }
-        }
-        
-        return { status: "matched", school: matchedSchool, matchType: "acronym", confidence };
-      }
+    const parts = cleanRawText(rawName).trim().split(" ");
+    const initials = parts[0]?.toUpperCase();
+    const branch = normalizeMunicipality(parts.slice(1).join(" "));
+    const acronym = this.acronymMap.get(initials) ?? [];
+    const branchMatches = acronym.filter(school => inScope(school) &&
+      (!branch || normalizeMunicipality(school.municipality) === branch ||
+        (" " + cleanRawText(school.schoolName).toLowerCase() + " ").includes(" " + branch + " ")));
+    if (acronym.length && (parts.length === 1 || branchMatches.length)) {
+      const choices = branchMatches.map(school => ({ school, score: 85 }));
+      if (choices.length === 1 && (municipality || branch)) return finish("high_confidence", "acronym_with_locality", "acronym", choices);
+      if (choices.length) return finish(choices.length > 1 ? "ambiguous" : "low_confidence", "acronym_requires_verification", "acronym", choices);
+      return finish("unmatched", "conflicting_school_geography", "acronym");
     }
 
-    // 7. Historical Match (40% - boosted if multiple occurrences)
-    const db = getDb();
-    const historyResult = await db.select().from(schoolMatchHistory).where(eq(schoolMatchHistory.importedName, rawName)).limit(1);
-    if (historyResult.length > 0 && historyResult[0].officialSchoolId) {
-      const histSchool = this.registry.find(s => s.id === historyResult[0].officialSchoolId);
-      if (histSchool) {
-        const confidence = Math.min(40 + (historyResult[0].occurrences * 5), 85);
-        return { status: "matched", school: histSchool, matchType: "historical", confidence };
-      }
+    const overlaps = new Map<SchoolRegistry, number>();
+    const grams = trigrams(key);
+    for (const gram of grams) for (const school of this.trigramIndex.get(gram) ?? []) {
+      overlaps.set(school, (overlaps.get(school) ?? 0) + 1);
     }
-
-    const ranked = this.rankFuzzy(rawName);
+    const qualifier = campusIdentity(rawName);
+    const ranked = [...overlaps].filter(([school, common]) => {
+      const candidateKey = this.keys.get(school.id)!;
+      return inScope(school) && sameNumberedIdentity(key, candidateKey) && qualifier === campusIdentity(school.schoolName) &&
+        (!campus || explicitCampus(school.schoolName)) &&
+        common >= Math.max(1, Math.floor(grams.size / 5)) &&
+        Math.abs(candidateKey.length - key.length) <= Math.max(3, Math.ceil(key.length * 0.25));
+    }).map(([school]) => ({ school, score: Math.round(computeTypoSimilarity(key, this.keys.get(school.id)!) * 100) }))
+      .filter(item => item.score >= 65)
+      .sort((a, b) => b.score - a.score || a.school.id - b.school.id);
     const [best, runnerUp] = ranked;
-    if (best && best.score >= 0.8 && best.score - (runnerUp?.score ?? 0) >= 0.05) {
-      return { status: "matched", school: best.school, matchType: "fuzzy", confidence: Math.round(best.score * 100) };
+    if (!best) return finish("unmatched", "no_candidate", "fuzzy");
+    if (runnerUp && best.score - runnerUp.score < 5) return finish("ambiguous", "competing_similarity_scores", "fuzzy", ranked);
+    if (best.score >= 82) return finish("high_confidence", "bounded_name_similarity", "fuzzy", ranked);
+    if (municipality && province && key.length >= 5 && best.score >= 80 &&
+      (!runnerUp || best.score - runnerUp.score >= 10) &&
+      damerauLevenshtein(key, this.keys.get(best.school.id)!) === 1) {
+      return finish("high_confidence", "single_edit_confirmed_locality", "fuzzy", ranked);
     }
-    if (best) {
-      return { status: "suggested", school: null, suggestions: ranked.slice(0, 3).map(result => result.school) };
-    }
-
-    // 11. Unmatched
-    return { status: "unmatched", school: null };
-  }
-
-  // Legacy synchronous wrapper for existing code, degrades pg_trgm to just fuse.js
-  public match(rawName: string): MatchResult {
-    if (!rawName.trim()) return { status: "unmatched", school: null };
-    const nameMatch = this.matchName(rawName);
-    if (nameMatch) return nameMatch;
-
-    // 4. Acronym Match (70-90%)
-    const parts = rawName.split(/[\s-]+/);
-    const potentialAcronym = parts[0].toUpperCase().replace(/[^A-Z]/g, '');
-    const potentialBranch = parts.slice(1).join(' ').trim().toLowerCase();
-    const fullAcronym = rawName.toUpperCase().replace(/[^A-Z]/g, '');
-
-    const validPotentialAcronym = potentialAcronym.length >= 2 && potentialAcronym.length <= 10;
-    const validFullAcronym = fullAcronym.length >= 2 && fullAcronym.length <= 10 && rawName.length <= 15;
-
-    if (validPotentialAcronym || validFullAcronym) {
-      let matchedSchools: SchoolRegistry[] = [];
-      let usedBranch = false;
-      
-      if (validPotentialAcronym) {
-        const matches = this.acronymMap.get(potentialAcronym) || [];
-        if (potentialBranch && matches.length > 0) {
-           const branchMatches = matches.filter(s => {
-             const muni = s.municipality?.toLowerCase() || "";
-             const name = s.schoolName.toLowerCase();
-             return (muni && (muni.includes(potentialBranch) || potentialBranch.includes(muni))) || name.includes(potentialBranch);
-           });
-           if (branchMatches.length > 0) {
-             matchedSchools = branchMatches;
-             usedBranch = true;
-           } else {
-             matchedSchools = matches;
-           }
-        } else if (matches.length > 0) {
-           matchedSchools = matches;
-        }
-      }
-      
-      if (matchedSchools.length === 0 && validFullAcronym) {
-        matchedSchools = this.acronymMap.get(fullAcronym) || [];
-      }
-
-      if (matchedSchools.length > 0) {
-        if (matchedSchools.length === 1) {
-          return { status: "matched", school: matchedSchools[0], matchType: "acronym", confidence: usedBranch ? 90 : 85 };
-        } else {
-          return { status: "suggested", school: null, suggestions: matchedSchools, confidence: 70 };
-        }
-      }
-    }
-
-    const ranked = this.rankFuzzy(rawName);
-    const [best, runnerUp] = ranked;
-    if (best && best.score >= 0.8 && best.score - (runnerUp?.score ?? 0) >= 0.05) {
-      return { status: "matched", school: best.school, matchType: "fuzzy", confidence: Math.round(best.score * 100) };
-    }
-    if (best) return { status: "suggested", school: null, suggestions: ranked.slice(0, 3).map(result => result.school) };
-    return { status: "unmatched", school: null };
-  }
-
-  private rankFuzzy(rawName: string): Array<{ school: SchoolRegistry; score: number }> {
-    const cleanedQuery = cleanRawText(rawName);
-    const normalized = normalizeSchoolName(rawName);
-    const scores = new Map(this.fuse.search(cleanedQuery || rawName)
-      .map(result => [result.item.id, 1 - (result.score ?? 1)]));
-    return this.registry.map(school => {
-      let score = scores.get(school.id) ?? 0;
-      if (normalized.length >= 4) {
-        score = Math.max(score,
-          computeTypoSimilarity(normalized, normalizeSchoolName(school.schoolName)),
-          computeTypoSimilarity(cleanedQuery || rawName, school.schoolName),
-        );
-      }
-      return { school, score };
-    }).filter(result => result.score >= 0.6).sort((a, b) => b.score - a.score);
+    return finish("low_confidence", "similarity_below_assignment_policy", "fuzzy", ranked);
   }
 }

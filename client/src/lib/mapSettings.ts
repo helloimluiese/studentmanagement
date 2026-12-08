@@ -20,6 +20,7 @@ export const OSM_ATTRIBUTION =
 // Clean, professional GIS basemap configurations with ZERO watermarks
 export const ESRI_WORLD_STREET_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 export const ESRI_WORLD_TOPO_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}";
+const ESRI_WORLD_HILLSHADE_URL = "https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}";
 export const ESRI_LIGHT_GRAY_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}";
 export const ESRI_DARK_GRAY_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}";
 export const ESRI_WORLD_IMAGERY_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
@@ -29,20 +30,39 @@ export const ESRI_IMAGERY_ATTRIBUTION = "Tiles &copy; Esri &mdash; DigitalGlobe,
 export const ESRI_NATGEO_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}";
 export const NATGEO_ATTRIBUTION = "Tiles &copy; Esri &mdash; National Geographic, DeLorme, NAVTEQ, UNEP-WCMC, USGS, NASA, ESA, METI, NRCAN, GEBCO, NOAA, iPC";
 
-export type BasemapStyle = "street" | "minimal" | "topo" | "satellite" | "dark" | "osm" | "natgeo";
+// Esri returns a placeholder image beyond these levels in Laguna.
+const ESRI_CANVAS_MAX_NATIVE_ZOOM = 16;
+const ESRI_NATGEO_MAX_NATIVE_ZOOM = 12;
 
-export interface BasemapOption {
+export type BasemapStyle = "street" | "workspace" | "minimal" | "topo" | "topo-clean" | "satellite" | "dark" | "osm" | "natgeo";
+
+interface BasemapTiles {
+  url: string;
+  attribution: string;
+  subdomains?: string;
+  maxNativeZoom?: number;
+}
+
+export interface BasemapOption extends BasemapTiles {
   id: BasemapStyle;
   name: string;
   category: "Clean GIS" | "Aesthetic" | "Satellite" | "Midnight";
   description: string;
   badge: string;
-  url: string;
-  attribution: string;
-  subdomains?: string;
+  previewImage?: string;
 }
 
 export const BASEMAP_OPTIONS: BasemapOption[] = [
+  {
+    id: "workspace",
+    name: "Workspace Map",
+    category: "Aesthetic",
+    description: "Soft terrain, blue water and warm roads",
+    badge: "Terrain",
+    previewImage: "/workspace-map-clear.webp",
+    url: ESRI_WORLD_TOPO_URL,
+    attribution: ESRI_ATTRIBUTION,
+  },
   {
     id: "street",
     name: "Clean Street",
@@ -59,6 +79,7 @@ export const BASEMAP_OPTIONS: BasemapOption[] = [
     description: "Soft pastel canvas for pristine pin visualization",
     badge: "Clean",
     url: ESRI_LIGHT_GRAY_URL,
+    maxNativeZoom: ESRI_CANVAS_MAX_NATIVE_ZOOM,
     attribution: ESRI_ATTRIBUTION,
   },
   {
@@ -68,6 +89,7 @@ export const BASEMAP_OPTIONS: BasemapOption[] = [
     description: "Artistic storybook terrain, clean typography & warm boundaries",
     badge: "Cute 🎨",
     url: ESRI_NATGEO_URL,
+    maxNativeZoom: ESRI_NATGEO_MAX_NATIVE_ZOOM,
     attribution: NATGEO_ATTRIBUTION,
   },
   {
@@ -78,6 +100,17 @@ export const BASEMAP_OPTIONS: BasemapOption[] = [
     badge: "Nature",
     url: ESRI_WORLD_TOPO_URL,
     attribution: ESRI_ATTRIBUTION,
+  },
+  {
+    id: "topo-clean",
+    name: "Topographic Clean",
+    category: "Aesthetic",
+    description: "Shaded terrain without names or dashed boundaries",
+    badge: "Terrain",
+    url: ESRI_WORLD_HILLSHADE_URL,
+    // Higher-resolution tiles are available only in parts of the world.
+    maxNativeZoom: 13,
+    attribution: '<a href="https://goto.arcgisonline.com/maps/Elevation/World_Hillshade" target="_blank" rel="noreferrer">Esri World Hillshade</a> &mdash; Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap, and the GIS user community',
   },
   {
     id: "satellite",
@@ -95,6 +128,7 @@ export const BASEMAP_OPTIONS: BasemapOption[] = [
     description: "Sleek slate dark mode with high contrast pin glow",
     badge: "Dark",
     url: ESRI_DARK_GRAY_URL,
+    maxNativeZoom: ESRI_CANVAS_MAX_NATIVE_ZOOM,
     attribution: ESRI_ATTRIBUTION,
   },
   {
@@ -159,11 +193,12 @@ export function normalizeMapDisplaySettings(raw?: Partial<MapDisplaySettings>): 
   };
 }
 
-export function resolveBasemapTileUrl(settings: MapDisplaySettings): { url: string; attribution: string; subdomains?: string } {
+export function resolveBasemapTileUrl(settings: MapDisplaySettings): BasemapTiles {
   // If user selected dark mapTheme, default to dark
   if (settings.mapTheme === "dark" || settings.basemapStyle === "dark") {
     return {
       url: ESRI_DARK_GRAY_URL,
+      maxNativeZoom: ESRI_CANVAS_MAX_NATIVE_ZOOM,
       attribution: ESRI_ATTRIBUTION,
     };
   }
@@ -171,11 +206,8 @@ export function resolveBasemapTileUrl(settings: MapDisplaySettings): { url: stri
   if (settings.basemapStyle) {
     const found = BASEMAP_OPTIONS.find((b) => b.id === settings.basemapStyle);
     if (found) {
-      return {
-        url: found.url,
-        attribution: found.attribution,
-        subdomains: found.subdomains,
-      };
+      const { url, attribution, subdomains, maxNativeZoom } = found;
+      return { url, attribution, subdomains, maxNativeZoom };
     }
   }
 
@@ -183,6 +215,7 @@ export function resolveBasemapTileUrl(settings: MapDisplaySettings): { url: stri
   if (settings.minimalistMode || !settings.roads) {
     return {
       url: ESRI_LIGHT_GRAY_URL,
+      maxNativeZoom: ESRI_CANVAS_MAX_NATIVE_ZOOM,
       attribution: ESRI_ATTRIBUTION,
     };
   }

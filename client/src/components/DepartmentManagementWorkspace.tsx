@@ -1,3 +1,4 @@
+import { PageHeader, PageSkeleton, PageState } from "@/components/ui/workspace-page";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -18,9 +19,6 @@ import {
   ChevronRight,
   GraduationCap,
   Target,
-  Layers,
-  Sparkles,
-  Check,
   AlertTriangle,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -42,11 +40,11 @@ const PRESET_COLORS = [
 export function DepartmentManagementWorkspace() {
   const { toast } = useToast();
 
-  const { data: departments = [], isLoading: isLoadingDepts } = useQuery<Department[]>({
+  const { data: departments = [], isLoading: isLoadingDepts, isError: departmentError, refetch: reloadDepartments } = useQuery<Department[]>({
     queryKey: ["/api/departments"],
   });
 
-  const { data: programs = [], isLoading: isLoadingProgs } = useQuery<Program[]>({
+  const { data: programs = [], isLoading: isLoadingProgs, isError: programError, refetch: reloadPrograms } = useQuery<Program[]>({
     queryKey: ["/api/programs"],
   });
 
@@ -221,109 +219,29 @@ export function DepartmentManagementWorkspace() {
     return departments.reduce((sum, d) => sum + (d.targetValue || 0), 0);
   }, [departments]);
 
-  if (isLoadingDepts || isLoadingProgs) {
-    return (
-      <div className="flex h-96 w-full items-center justify-center p-8">
-        <div className="flex flex-col items-center gap-3 text-slate-500">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          <p className="text-xs font-semibold">Loading Department & Program Directory...</p>
-        </div>
-      </div>
-    );
-  }
+  if (isLoadingDepts || isLoadingProgs) return <PageSkeleton label="Loading departments" />;
+  if (departmentError || programError) return (
+    <div className="workspace-page">
+      <PageHeader title="Departments" />
+      <PageState title="Could not load the department directory" onRetry={() => { void reloadDepartments(); void reloadPrograms(); }} />
+    </div>
+  );
 
   return (
-    <div className="flex flex-col gap-6 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/50 pb-5">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
-              <Building2 className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-foreground">Department Management</h2>
-              <p className="text-xs text-muted-foreground">
-                Configure academic departments, programs, target quotas, and GIS map color themes.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <Button
-            onClick={() => openAddProg()}
-            variant="outline"
-            className="h-9 gap-1.5 rounded-xl border-border/60 bg-muted/30 px-3.5 text-xs font-semibold text-foreground shadow-sm hover:bg-muted/60 transition-all"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Program
-          </Button>
-
-          <Button
-            onClick={openAddDept}
-            className="h-9 gap-1.5 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 transition-all"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Department
-          </Button>
-        </div>
-      </div>
-
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl transition-all hover:shadow-md">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Departments</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-sky-500/10 text-sky-400">
-              <Building2 className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-black font-mono text-foreground">{departments.length}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Active Academic Units</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl transition-all hover:shadow-md">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Degree Programs</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-500/10 text-indigo-400">
-              <GraduationCap className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-black font-mono text-foreground">{programs.length}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Recognized Programs</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl transition-all hover:shadow-md">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Total Enrollee Quota</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-500/10 text-emerald-400">
-              <Target className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-black font-mono text-foreground">{totalTargets.toLocaleString()}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Overall Target Students</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl transition-all hover:shadow-md">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Avg Target / Dept</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-amber-500/10 text-amber-400">
-              <Sparkles className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-black font-mono text-foreground">
-            {departments.length > 0 ? Math.round(totalTargets / departments.length).toLocaleString() : 0}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Per Academic Department</p>
-        </Card>
-      </div>
-
+    <div className="workspace-page">
+      <PageHeader title="Departments" actions={<>
+        <Button size="sm" variant="outline" onClick={() => openAddProg()}><Plus aria-hidden /> Add program</Button>
+        <Button size="sm" onClick={openAddDept}><Plus aria-hidden /> Add department</Button>
+      </>} />
+      <p className="text-sm text-muted-foreground">
+        {departments.length} departments · {programs.length} programs · {totalTargets.toLocaleString()} total enrollment target
+      </p>
       {/* Search and Action Toolbar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
+            aria-label="Search departments and programs"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search departments, programs, or codes..."
@@ -346,7 +264,7 @@ export function DepartmentManagementWorkspace() {
       {/* Main Department List */}
       <div className="flex flex-col gap-4">
         {filteredDepts.length === 0 ? (
-          <Card className="rounded-2xl border-border/60 bg-card/80 p-12 text-center shadow-sm backdrop-blur-xl">
+          <Card className="rounded-lg border-border bg-card p-12 text-center shadow-sm">
             <Building2 className="mx-auto h-12 w-12 text-muted-foreground/40" />
             <h3 className="mt-3 text-base font-bold text-foreground">No departments found</h3>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -367,7 +285,7 @@ export function DepartmentManagementWorkspace() {
             return (
               <Card
                 key={dept.id}
-                className="overflow-hidden rounded-2xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-xl transition-all duration-200 hover:shadow-md"
+                className="overflow-hidden rounded-2xl border border-border/60 bg-card/80 shadow-sm transition-all duration-200 hover:shadow-md"
               >
                 {/* Department Header Row */}
                 <div

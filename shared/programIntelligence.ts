@@ -27,6 +27,7 @@ export const ACTIVE_GIS_STUDENT_STATUSES = new Set(["Enrolled", "Officially Enro
 export type ProgramRecord = ProgramInfo;
 
 export type ProgramSchoolRegistry = SchoolRegistry & {
+  studentCount: number;
   totalStudentCount: number;
   filteredStudentCount: number;
   dominantProgram?: ProgramDistributionEntry;

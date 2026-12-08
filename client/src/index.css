@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&family=Plus+Jakarta+Sans:wght@500..800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -9,21 +9,21 @@
     --font-sans: 'DM Sans', sans-serif;
     --font-display: 'Plus Jakarta Sans', sans-serif;
 
-    --bg: #F8FAFC;
+    --bg: #f4f3f3;
     --surface: #FFFFFF;
-    --surface-soft: #F1F5F9;
+    --surface-soft: #f6f4f4;
     --text: #111827;
     --muted: #6B7280;
     --border: #E5E7EB;
     --primary: #7B1113;
     --primary-hover: #991B1B;
 
-    --background: 210 40% 98%;
+    --background: 345 12% 96%;
     --foreground: 221 39% 11%;
 
     --card: 0 0% 100%;
     --card-foreground: 221 39% 11%;
-    --card-border: 220 13% 91%;
+    --card-border: 345 11% 89%;
 
     --popover: 0 0% 100%;
     --popover-foreground: 221 39% 11%;
@@ -33,15 +33,15 @@
     --primary-foreground: 210 40% 98%;
     --primary-border: rgba(123, 17, 19, 0.28);
 
-    --secondary: 210 40% 96%;
+    --secondary: 345 13% 94%;
     --secondary-foreground: 221 39% 11%;
     --secondary-border: rgba(226, 232, 240, 0.95);
 
-    --muted-hsl: 210 40% 96%;
-    --muted-foreground: 220 9% 46%;
+    --muted-hsl: 345 13% 94%;
+    --muted-foreground: 343 8% 39%;
     --muted-border: rgba(226, 232, 240, 0.9);
 
-    --accent: 210 40% 96%;
+    --accent: 345 16% 94%;
     --accent-foreground: 221 39% 11%;
     --accent-border: rgba(226, 232, 240, 0.95);
 
@@ -49,12 +49,30 @@
     --destructive-foreground: 210 40% 98%;
     --destructive-border: rgba(239, 68, 68, 0.3);
 
-    --border-hsl: 220 13% 91%;
-    --input: 220 13% 91%;
+    --border-hsl: 345 11% 89%;
+    --input: 345 11% 85%;
     --ring: 359 76% 27%;
     --button-outline: rgba(148, 163, 184, 0.38);
 
-    --radius: 1rem;
+    --radius: 0.75rem;
+    --motion-fast: 140ms;
+    --motion-normal: 220ms;
+    --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+    --workspace-accent-ink: #7b1113;
+    --workspace-frame: #e9e6e7;
+    --workspace-map-veil: linear-gradient(145deg, rgb(248 250 244 / .2), rgb(225 241 243 / .05));
+    --workspace-glass-border: rgb(255 255 255 / .77);
+    --workspace-scroll-thumb: rgb(48 57 65 / .46);
+    --workspace-shadow: 0 1px 2px rgb(39 21 29 / .045), 0 5px 22px rgb(39 21 29 / .035);
+    --workspace-active: #34202a;
+    --workspace-active-text: #ffffff;
+    --workspace-nav-active: #8f2c49;
+    --workspace-nav-active-hover: #9d3653;
+    --chart-1: 359 64% 40%;
+    --chart-2: 209 42% 43%;
+    --chart-3: 155 40% 39%;
+    --chart-4: 34 62% 44%;
+    --chart-5: 263 35% 49%;
 
     --sidebar: 0 0% 100%;
     --sidebar-foreground: 221 39% 11%;
@@ -74,6 +92,19 @@
 
   html[data-theme="dark"],
   html.dark {
+    --workspace-frame: #080e1b;
+    --workspace-map-veil: linear-gradient(145deg, rgb(11 23 29 / .66), rgb(6 21 33 / .76));
+    --workspace-glass-border: rgb(195 224 231 / .16);
+    --workspace-scroll-thumb: rgb(216 230 241 / .48);
+    --workspace-shadow: 0 1px 3px rgb(0 0 0 / .24);
+    --workspace-active: #efdce4;
+    --workspace-active-text: #30212a;
+    --workspace-accent-ink: #fda4af;
+    --chart-1: 355 72% 72%;
+    --chart-2: 209 54% 66%;
+    --chart-3: 155 42% 60%;
+    --chart-4: 34 68% 63%;
+    --chart-5: 263 58% 72%;
     --bg: #0B1120;
     --surface: #0F172A;
     --surface-soft: #1E293B;
@@ -148,11 +179,6 @@
   body {
     @apply bg-background text-foreground antialiased;
     background-color: var(--bg);
-    background-image: 
-      radial-gradient(at 0% 0%, hsla(210,100%,96%,1) 0px, transparent 50%),
-      radial-gradient(at 100% 0%, hsla(359, 76%, 98%, 1) 0px, transparent 50%),
-      radial-gradient(at 100% 100%, hsla(210,100%,96%,1) 0px, transparent 50%),
-      radial-gradient(at 0% 100%, hsla(0,0%,98%,1) 0px, transparent 50%);
     color: var(--text);
     font-family: var(--font-sans);
   }
@@ -500,77 +526,50 @@
   filter: brightness(0.6) invert(1) contrast(3.2) hue-rotate(200deg) saturate(0.25) brightness(0.75) !important;
 }
 
-/* Custom sleek scrollbar */
-.gis-custom-scrollbar {
+.workspace-basemap-tiles {
+  filter: sepia(.15) hue-rotate(9deg) saturate(.83);
+}
+
+:where(#root *, [data-radix-popper-content-wrapper] *, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]) {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  scrollbar-color: transparent transparent;
 }
-.gis-custom-scrollbar::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+[data-scrolling] {
+  scrollbar-color: var(--workspace-scroll-thumb) transparent;
 }
-.gis-custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-.gis-custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
-  border-radius: 999px;
-}
-.gis-custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.6);
+@media (forced-colors: active) {
+  :where(#root *, [data-radix-popper-content-wrapper] *, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]),
+  [data-scrolling] {
+    scrollbar-color: auto;
+  }
 }
 
 .program-map-legend {
-  position: absolute;
-  bottom: 24px;
-  left: var(--program-legend-left, 16px);
-  z-index: 1120;
-  width: min(276px, calc(100vw - 32px));
-  border: 1px solid rgba(226, 232, 240, 0.88);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 14px 28px -24px rgba(15, 23, 42, 0.58);
-  color: #0f172a;
-  overflow: hidden;
-  transition: left 0.22s ease, transform 0.18s ease, opacity 0.18s ease;
+  @apply absolute bottom-6 left-3 z-[1120] rounded-2xl border border-border/80 bg-card text-card-foreground;
+  max-width: calc(100% - 4rem);
+  box-shadow: var(--workspace-shadow), 0 6px 18px rgb(15 23 42 / .12);
 }
 
-.program-map-legend-toggle {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 10px;
-  background: transparent;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+.program-map-legend-expanded {
+  width: 16rem;
 }
 
-.program-map-legend-count {
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.9);
-  color: #f8fafc;
-  padding: 2px 7px;
-  font-size: 10px;
-  letter-spacing: 0;
+@media (min-width: 1024px) {
+  .program-map-legend {
+    left: var(--program-legend-left, 16px);
+    max-width: calc(100% - var(--program-legend-left, 16px) - 4rem);
+  }
 }
 
 .program-map-legend-body {
-  border-top: 1px solid rgba(226, 232, 240, 0.86);
-  padding: 9px 10px 10px;
+  @apply overflow-y-auto overscroll-contain px-2.5 pb-2.5;
+  max-height: 38dvh;
 }
 
-.program-map-legend-active {
-  margin-bottom: 8px;
-  overflow: hidden;
-  color: #475569;
-  font-size: 11px;
-  font-weight: 800;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@media (prefers-reduced-motion: no-preference) {
+  .program-map-legend-body:not([hidden]) {
+    animation: workspace-enter 160ms var(--motion-ease) both;
+  }
 }
 
 @media (max-width: 640px) {
@@ -592,36 +591,6 @@
 
   .gis-marker-label-subtitle {
     font-size: 10px;
-  }
-}
-
-@media (max-width: 767px) {
-  .program-map-legend {
-    left: 14px;
-    bottom: 18px;
-    width: auto;
-    max-width: calc(100vw - 28px);
-    border-radius: 8px;
-  }
-
-  .program-map-legend:not(.is-open) {
-    max-width: 190px;
-  }
-
-  .program-map-legend:not(.is-open) .program-map-legend-body {
-    display: none;
-  }
-
-  .program-map-legend.is-open {
-    left: 12px;
-    right: 12px;
-    bottom: 12px;
-    width: auto;
-  }
-
-  .program-map-legend-toggle {
-    min-height: 40px;
-    padding: 9px 11px;
   }
 }
 
@@ -832,11 +801,6 @@
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.01);
 }
 
-/* Fix Radix Tabs Content Height */
-[data-radix-collection-item] {
-  height: 100%;
-}
-
 .TabsContent {
   flex: 1;
   display: flex;
@@ -844,11 +808,16 @@
   min-height: 0;
 }
 
-/* Force TabsContent to fill parent */
-[role="tabpanel"] {
+/* Hidden Radix tab panels must not take up space in a flex layout. */
+[role="tabpanel"][data-state="inactive"] {
+  display: none;
+}
+
+[role="tabpanel"][data-state="active"] {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -1022,18 +991,180 @@
 }
 
 .admin-portal-shell {
-  background:
-    radial-gradient(circle at top left, rgba(123, 17, 19, 0.08), transparent 34%),
-    linear-gradient(135deg, color-mix(in srgb, var(--bg) 98%, white 2%), var(--surface-soft));
   color: var(--text);
 }
 
-html[data-theme="dark"] .admin-portal-shell,
-html.dark .admin-portal-shell {
-  background:
-    radial-gradient(circle at top left, rgba(185, 28, 28, 0.14), transparent 40%),
-    linear-gradient(135deg, #070c18, #0b1120) !important;
-  color: var(--text);
+.workspace-shell, .workspace-public {
+  background: var(--workspace-frame) var(--workspace-map-veil);
+  background-image: var(--workspace-map-veil), url("/workspace-map.webp");
+  background-position: center, 63% center;
+  background-size: cover;
+}
+.workspace-public-form {
+  @apply flex h-full min-h-0 flex-col overflow-y-auto px-4 py-6 sm:p-8;
+}
+.workspace-public-form[data-sign-in-theme="antigravity"] {
+  --workspace-map-veil: linear-gradient(135deg, rgb(71 85 105 / .32), transparent);
+}
+.workspace-public-form[data-sign-in-theme="mapping_network"] {
+  background-position: center, 76% center;
+}
+.workspace-public-panel {
+  @apply m-auto w-full shrink-0 rounded-3xl border border-border bg-card;
+  box-shadow: var(--workspace-shadow), 0 12px 36px rgb(23 34 37 / .12);
+}
+.workspace-shell {
+  @apply relative flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden p-2 md:flex-row md:gap-3 md:p-4;
+}
+.workspace-sidebar {
+  @apply hidden min-h-0 w-[13.75rem] shrink-0 flex-col overflow-hidden border md:flex;
+  transition: width var(--motion-normal) var(--motion-ease);
+  box-shadow: var(--workspace-shadow);
+  animation: workspace-enter 230ms var(--motion-ease) both;
+}
+.workspace-sidebar-collapsed { width: 4.25rem; }
+.workspace-mobile-header {
+  @apply z-20 flex shrink-0 items-center gap-2 rounded-xl border px-2.5 py-2 md:hidden;
+}
+.workspace-sidebar, .workspace-mobile-header, .workspace-page-links {
+  background-color: hsl(var(--card));
+  border-color: var(--workspace-glass-border);
+}
+.workspace-content {
+  @apply relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border outline-none;
+  background-color: hsl(var(--background));
+  border-color: var(--workspace-glass-border);
+  box-shadow: inset 0 1px 0 var(--workspace-glass-border);
+}
+.workspace-sidebar, .workspace-content {
+  border-radius: 9px;
+}
+.workspace-shell-fullscreen {
+  padding: 0;
+  background: hsl(var(--background));
+}
+.workspace-shell-fullscreen .workspace-content { border: 0; border-radius: 0; }
+.workspace-scroll { @apply min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain; }
+.workspace-button-motion {
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+.workspace-page { @apply mx-auto w-full max-w-[95rem] min-w-0 space-y-5 px-3 py-4 sm:px-6 sm:py-6 xl:px-8 xl:py-7; }
+.workspace-page-header { @apply flex flex-wrap items-start justify-between gap-3 sm:items-center; }
+.workspace-page-header h1 { @apply text-[1.55rem] leading-tight sm:text-[2rem]; }
+.workspace-reveal { animation: workspace-enter 220ms var(--motion-ease) both; }
+.workspace-brand-icon { @apply size-7 shrink-0 [image-rendering:pixelated]; }
+.workspace-nav-link {
+  @apply mb-0.5 flex min-h-10 items-center gap-2.5 px-3 text-sm font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+  border-radius: 10px;
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+.workspace-nav-link:hover {
+  color: var(--workspace-accent-ink);
+  background-color: color-mix(in srgb, var(--workspace-nav-active) 11%, hsl(var(--card)));
+}
+.workspace-nav-link-active {
+  color: white;
+  background-color: var(--workspace-nav-active);
+}
+.workspace-nav-link-active:hover {
+  color: white;
+  background-color: var(--workspace-nav-active-hover);
+}
+.workspace-page-links {
+  @apply flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2 sm:gap-2 sm:px-6 xl:px-8;
+}
+.workspace-page-link {
+  @apply inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+.workspace-page-link-active, .workspace-page-link-active:hover { color: var(--workspace-active-text); background-color: var(--workspace-active); }
+.workspace-skip {
+  @apply sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-[10050] focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:ring-2 focus:ring-ring;
+}
+.workspace-skeleton {
+  background-image: linear-gradient(90deg, transparent 20%, hsl(var(--foreground) / .045) 50%, transparent 80%);
+  background-size: 220% 100%;
+  animation: workspace-shimmer 1.5s var(--motion-ease) infinite;
+}
+@keyframes workspace-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@keyframes workspace-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+.workspace-surface { @apply min-w-0 rounded-2xl border bg-card; box-shadow: var(--workspace-shadow); }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .workspace-shell, .workspace-public { background-image: none; }
+}
+.referral-stat {
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+}
+.referral-stat:not(:disabled):hover { background: hsl(var(--accent)); }
+.referral-stat[aria-pressed="true"] { border-color: var(--workspace-accent-ink); }
+.referral-stat[aria-pressed="true"] > span:first-child { color: var(--workspace-accent-ink); }
+.overview-layout { @apply grid gap-4; }
+.overview-totals { grid-area: totals; }
+.overview-coverage { grid-area: coverage; }
+.overview-entry { grid-area: entry; }
+.overview-review { grid-area: review; }
+.overview-import { grid-area: import; }
+.overview-layout { grid-template-areas: "totals" "entry" "coverage" "review" "import"; }
+@media (min-width: 930px) {
+  .overview-layout {
+    grid-template-columns: minmax(0, 1.55fr) minmax(16rem, 1fr);
+    grid-template-areas: "totals totals" "entry coverage" "review import";
+  }
+}
+.overview-reveal { animation: workspace-enter 300ms var(--motion-ease) both; }
+.overview-totals { animation-delay: 45ms; }
+.overview-entry { animation-delay: 105ms; }
+.overview-coverage { animation-delay: 155ms; }
+.overview-review { animation-delay: 205ms; }
+.overview-import { animation-delay: 245ms; }
+.overview-stat {
+  @apply block px-3 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:px-5;
+  transition: border-color var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease);
+}
+.overview-stat:hover { border-color: hsl(var(--primary-hsl) / .5); }
+.overview-stat:first-child {
+  background: #76283f;
+  color: white;
+  border-color: #76283f;
+}
+.overview-stat:first-child:hover { background: #682239; }
+.overview-stat-icon { @apply grid size-8 place-items-center rounded-full bg-muted text-foreground; }
+.overview-stat:first-child .overview-stat-icon { background: rgb(255 255 255 / .16); color: white; }
+.overview-stat:first-child .workspace-skeleton { background-color: rgb(255 255 255 / .2); }
+.overview-chart-track { @apply h-3 overflow-hidden rounded-full bg-muted; }
+.workspace-chart-fill {
+  @apply h-full rounded-full;
+  transform-origin: left center;
+  animation: workspace-chart-grow 450ms var(--motion-ease) both;
+  transition: width 250ms var(--motion-ease);
+}
+.workspace-chart-fill:dir(rtl) { transform-origin: right center; }
+@keyframes workspace-chart-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.overview-entry-plot {
+  @apply flex h-24 items-end justify-center border-b;
+  background-image: repeating-linear-gradient(to top, transparent 0 23px, hsl(var(--border-hsl)) 23px 24px);
+}
+.overview-entry-bar {
+  @apply w-2/3 max-w-28 rounded-t-lg;
+  background: var(--workspace-active);
+  transform-origin: center bottom;
+  animation: overview-entry-grow 450ms 180ms var(--motion-ease) both;
+}
+.overview-entry li:nth-child(2) .overview-entry-bar {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, rgb(255 255 255 / .24) 4px 5px), #76283f;
+  animation-delay: 235ms;
+}
+@keyframes overview-entry-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.workspace-compact table :is(th, td) { padding-block: .375rem; }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell *, .workspace-reveal, .workspace-skeleton,
+  [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"] {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .workspace-skeleton { animation: none; }
 }
 
 .gis-app-shell .bg-white,
@@ -1127,11 +1258,20 @@ html.dark .border-slate-300 {
 }
 
 .admin-portal-shell thead {
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  background: color-mix(in srgb, var(--surface-soft) 94%, var(--surface));
 }
 
 .admin-portal-shell tr:hover {
   background-color: color-mix(in srgb, var(--surface-soft) 80%, transparent) !important;
+}
+
+.student-table-actions {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 1%;
+  padding-inline: .25rem;
+  border-left: 1px solid hsl(var(--border-hsl));
 }
 
 [role="dialog"],
@@ -1148,6 +1288,13 @@ html.dark .border-slate-300 {
   -webkit-backdrop-filter: blur(14px) saturate(1.08);
 }
 
+.workspace-shell .gis-floating-panel {
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  box-shadow: var(--workspace-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 html[data-theme="dark"] .leaflet-control-zoom a,
 html.dark .leaflet-control-zoom a,
 html[data-theme="dark"] .leaflet-control-attribution,
@@ -1157,9 +1304,7 @@ html.dark .gis-marker-name-label,
 html[data-theme="dark"] .gis-marker-label,
 html.dark .gis-marker-label,
 html[data-theme="dark"] .gis-municipality-label,
-html.dark .gis-municipality-label,
-html[data-theme="dark"] .program-map-legend,
-html.dark .program-map-legend {
+html.dark .gis-municipality-label {
   background: color-mix(in srgb, var(--surface) 90%, transparent) !important;
   border-color: color-mix(in srgb, var(--border) 82%, transparent) !important;
   color: var(--text) !important;
@@ -1168,15 +1313,8 @@ html.dark .program-map-legend {
 html[data-theme="dark"] .gis-marker-label-subtitle,
 html.dark .gis-marker-label-subtitle,
 html[data-theme="dark"] .gis-municipality-label span,
-html.dark .gis-municipality-label span,
-html[data-theme="dark"] .program-map-legend-active,
-html.dark .program-map-legend-active {
+html.dark .gis-municipality-label span {
   color: var(--muted);
-}
-
-html[data-theme="dark"] .program-map-legend-body,
-html.dark .program-map-legend-body {
-  border-color: color-mix(in srgb, var(--border) 82%, transparent);
 }
 
 /* ============================================================================
@@ -1199,8 +1337,7 @@ html.dark .program-map-legend-body {
 }
 
 .gis-marker-name-label,
-.gis-marker-label,
-.program-map-legend {
+.gis-marker-label {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
@@ -1228,7 +1365,7 @@ html[data-liquid-glass] {
   --glass-shadow: rgb(47 65 104 / 19%);
 }
 
-html[data-liquid-glass] :is(.gis-app-shell, .admin-portal-shell) {
+html[data-liquid-glass] .gis-app-shell {
   background-image: radial-gradient(ellipse at top right, var(--glass-tint), transparent 65%);
 }
 

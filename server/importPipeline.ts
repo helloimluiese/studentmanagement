@@ -1,11 +1,10 @@
 import { getDb } from "./db";
-import { barangayRegistry, studentsProcessed } from "@shared/schema";
+import { writeProcessedStudent } from "./processedStudentWriter";
 import { loadSchoolMatcher } from "./geocodeLookup";
 import { hasCoordinates } from "@shared/schoolRegistry";
-import { isBarangayScholar, resolveScholarBarangay } from "@shared/scholarBarangayResolver";
-import { resolveAndRegisterFromCair } from "./cairCatalog";
+import { normalizeStudentProgramValue } from "@shared/programRecognition";
+import { createHash } from "node:crypto";
 import { enterpriseCache } from "./cache";
-import { eq } from "drizzle-orm";
 
 interface ImportProgress {
   total: number;
@@ -44,123 +43,76 @@ export function getImportProgress(): ImportProgress {
   return currentProgress;
 }
 
-export function endImportSession() {
-  currentProgress.isProcessing = false;
-  currentProgress.percentage = 100;
-}
-
-export async function processBatch(records: any[]) {
-  if (!currentProgress.isProcessing) return;
+export async function processBatch(records: any[], batchId: string) {
+  if (!currentProgress.total) startImportSession(records.length);
 
   const db = getDb();
-  const [matcher, barangays] = await Promise.all([
-    loadSchoolMatcher(),
-    db.select().from(barangayRegistry),
-  ]);
-  const cairBatchCache = new Map<string, any>();
+  const matcher = await loadSchoolMatcher();
 
-  for (const record of records) {
+  for (const [rowIndex, record] of records.entries()) {
     try {
-      // Returnee Heuristic
-      const prevSchoolUpper = (record.previousSchool || "").toUpperCase();
-      const strandUpper = (record.strand || "").toUpperCase();
+      const rawPrevSchool = String(record.previousSchool ?? "");
+      const prevSchoolUpper = rawPrevSchool.toUpperCase();
+      const strandUpper = String(record.strand ?? "").toUpperCase();
+      const secondCourser = /2ND[- ]COURSER/.test(strandUpper);
+      const returnee = strandUpper.includes("RETURNEE") || prevSchoolUpper.includes("RETURNEE") ||
+        (prevSchoolUpper.includes("TRIMEX") && secondCourser);
+      const admissionType = returnee ? "Returnee" : secondCourser || strandUpper.includes("TRANSFEREE") ? "Transferee" : "Freshman";
+      const lookupName = returnee && (!rawPrevSchool.trim() || prevSchoolUpper.includes("RETURNEE"))
+        ? "Trimex Colleges" : rawPrevSchool;
+      const match = matcher.match(lookupName, record);
+      const matchedSchool = match.school;
+      const studentNumber = String(record.studentNumber ?? "").trim() || "N/A";
+      const now = new Date();
 
-      if (
-        strandUpper.includes("RETURNEE") ||
-        prevSchoolUpper.includes("RETURNEE") ||
-        (prevSchoolUpper.includes("TRIMEX") && strandUpper.includes("2ND COURSER")) ||
-        (prevSchoolUpper.includes("TRIMEX") && strandUpper.includes("2ND-COURSER"))
-      ) {
-        record.previousSchool = "Trimex Colleges";
-        record.admissionType = "Returnee";
-      } else if (strandUpper.includes("TRANSFEREE") || strandUpper.includes("2ND COURSER") || strandUpper.includes("2ND-COURSER")) {
-        record.admissionType = "Transferee";
-      } else {
-        record.admissionType = "Freshman";
-      }
-
-      const rawPrevSchool = (record.previousSchool || "").trim();
-      const matchResult = await matcher.matchAsync(rawPrevSchool, {
-        address: record.address,
-        municipality: record.municipality,
-        province: record.province,
-        program: record.program,
-      });
-
-      let matchedSchool = matchResult.school;
-
-      // Fallback to 25,562-school CAIR PH Unified Coordinates dataset before marking Unmatched
-      if (!matchedSchool && rawPrevSchool) {
-        const cacheKey = `${rawPrevSchool.toLowerCase()}|${(record.municipality || "").toLowerCase()}|${(record.address || "").toLowerCase()}`;
-        if (cairBatchCache.has(cacheKey)) {
-          matchedSchool = cairBatchCache.get(cacheKey);
-        } else {
-          matchedSchool = await resolveAndRegisterFromCair(rawPrevSchool, {
-            address: record.address,
-            municipality: record.municipality,
-            province: record.province,
-            studentType: record.strand || record.admissionType,
-          });
-          cairBatchCache.set(cacheKey, matchedSchool);
-        }
-      }
-
-      const scholarLocation = isBarangayScholar(record.scholarship)
-        ? resolveScholarBarangay({ ...record, iskolarNiKap: record.scholarship }, barangays)
-        : null;
-      
-      const status = matchedSchool ? "Matched" : "Unmatched";
-
-      const rawNo = record.studentNumber ? String(record.studentNumber).trim() : "";
-      const studentNo = rawNo || "N/A";
-
-      let existing: any[] = [];
-      if (rawNo && rawNo !== "N/A") {
-        existing = await db.select().from(studentsProcessed).where(eq(studentsProcessed.studentNumber, rawNo)).limit(1);
-      }
-
-      const studentData = {
-        studentNumber: studentNo,
+      await db.transaction(tx => writeProcessedStudent(tx, {
+        rawId: null,
+        studentNumber,
         fullName: record.fullName || "Unknown",
-        lastSchoolName: rawPrevSchool || "Unknown",
+        lastSchoolName: rawPrevSchool,
         previousSchool: rawPrevSchool || null,
         lastSchoolType: matchedSchool?.schoolType || null,
         strand: record.strand || null,
-        admissionType: record.admissionType,
-        course: record.program || null,
+        admissionType,
+        course: normalizeStudentProgramValue(record.program),
         iskolarNiKap: record.scholarship || null,
-        municipality: scholarLocation?.municipality ?? (matchedSchool?.municipality || record.municipality || "Laguna"),
-        province: scholarLocation?.province ?? (matchedSchool?.province || record.province || null),
-        barangay: scholarLocation?.barangayName ?? (record.barangay || null),
+        municipality: record.municipality || null,
+        province: record.province || null,
+        barangay: record.barangay || null,
+        residenceAddress: record.address || null,
+        residenceRegion: record.region || null,
+        reportedBarangayCode: record.barangayCode || null,
+        schoolMunicipality: record.schoolMunicipality || null,
+        schoolProvince: record.schoolProvince || null,
+        reportedSchoolId: record.schoolId || null,
+        schoolResolutionMethod: match.matchType ?? null,
+        sourceRowKey: createHash("sha256").update(JSON.stringify([batchId, rowIndex])).digest("hex"),
         schedule: record.schedule || null,
         contactNumber: record.contactNumber || null,
         requirements: record.requirements || null,
         importedSource: record.importSource || "Google Sheets Auto-Sync",
         mappingStatus: matchedSchool && hasCoordinates(matchedSchool) ? "mapped" : "needs_review",
         schoolRegistryId: matchedSchool?.id || null,
-        enrollmentStatus: existing[0]?.enrollmentStatus === "Dropped"
-          ? "Dropped"
-          : record.enrollmentStatus || "Active",
-      };
-
-      if (existing.length > 0) {
-        await db.update(studentsProcessed).set(studentData).where(eq(studentsProcessed.id, existing[0].id));
-      } else {
-        await db.insert(studentsProcessed).values(studentData);
-      }
+        enrollmentStatus: record.enrollmentStatus || "Active",
+        syncedAt: now,
+      }));
 
       currentProgress.processed++;
-      if (status === "Matched") currentProgress.matched++;
+      if (matchedSchool) currentProgress.matched++;
       else currentProgress.unmatched++;
       
-    } catch (e) {
-      console.error("[importPipeline] Error processing record:", e);
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause ?? error : null;
+      const code = cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string" &&
+        /^[A-Z0-9_]+$/.test(cause.code) ? cause.code : error instanceof Error ? error.name : "unknown";
+      console.error(JSON.stringify({ event: "import_row_failed", rowIndex, code }));
       currentProgress.processed++;
       currentProgress.errors++;
     }
   }
 
-  currentProgress.percentage = Math.round((currentProgress.processed / currentProgress.total) * 100);
+  currentProgress.percentage = currentProgress.total
+    ? Math.min(100, Math.round((currentProgress.processed / currentProgress.total) * 100)) : 100;
   
   if (currentProgress.processed >= currentProgress.total) {
     currentProgress.isProcessing = false;

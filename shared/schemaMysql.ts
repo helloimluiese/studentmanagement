@@ -1,6 +1,7 @@
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
+import type { StaffPage } from "./staffAccess";
 import {
   mysqlTable,
   int,
@@ -11,6 +12,7 @@ import {
   boolean,
   json,
   index,
+  uniqueIndex,
 } from "drizzle-orm/mysql-core";
 
 /** Master Directory of all feeder schools in Laguna region */
@@ -50,6 +52,8 @@ export const barangayRegistry = mysqlTable(
     province: varchar("province", { length: 255 }).notNull().default("Laguna"),
     municipality: varchar("municipality", { length: 255 }).notNull(),
     barangayName: varchar("barangay_name", { length: 255 }).notNull(),
+    psgc: varchar("psgc", { length: 20 }),
+    region: varchar("region", { length: 100 }),
     normalizedName: varchar("normalized_name", { length: 255 }).notNull().default(""),
     latitude: double("latitude"),
     longitude: double("longitude"),
@@ -60,8 +64,27 @@ export const barangayRegistry = mysqlTable(
   (table) => ({
     muniIdx: index("barangay_registry_muni_idx").on(table.municipality),
     nameIdx: index("barangay_registry_name_idx").on(table.barangayName),
+    codeIdx: uniqueIndex("barangay_registry_psgc_uidx").on(table.psgc),
   })
 );
+
+export const barangayAliases = mysqlTable("barangay_aliases", {
+  id: int("id").primaryKey().autoincrement(),
+  barangayRegistryId: int("barangay_registry_id").notNull().references(() => barangayRegistry.id, { onDelete: "cascade" }),
+  aliasName: varchar("alias_name", { length: 255 }).notNull(),
+  normalizedAlias: varchar("normalized_alias", { length: 255 }).notNull(),
+  geographicScope: varchar("geographic_scope", { length: 255 }).notNull(),
+  verificationStatus: varchar("verification_status", { length: 30 }).notNull().default("pending"),
+  source: varchar("source", { length: 100 }).notNull(),
+  createdAt: datetime("created_at").notNull().$default(() => new Date()),
+  updatedAt: datetime("updated_at").notNull().$default(() => new Date()),
+}, (table) => ({
+  approvedNameIdx: uniqueIndex("barangay_alias_scope_uidx").on(table.normalizedAlias, table.geographicScope),
+}));
+
+export const studentImportKeys = mysqlTable("student_import_keys", {
+  studentNumber: varchar("student_number", { length: 255 }).primaryKey(),
+});
 
 export const students = mysqlTable("students", {
   id: int("id").primaryKey().autoincrement(),
@@ -183,6 +206,15 @@ export const studentsProcessed = mysqlTable(
     requirements: text("requirements"),
     lastSchoolType: varchar("last_school_type", { length: 255 }),
     schoolRegistryId: int("school_registry_id").references(() => schoolRegistry.id),
+    schoolMunicipality: varchar("school_municipality", { length: 255 }),
+    schoolProvince: varchar("school_province", { length: 255 }),
+    reportedSchoolId: varchar("reported_school_id", { length: 255 }),
+    schoolResolutionMethod: varchar("school_resolution_method", { length: 30 }),
+    residenceAddress: text("residence_address"),
+    residenceRegion: varchar("residence_region", { length: 100 }),
+    reportedBarangayCode: varchar("reported_barangay_code", { length: 20 }),
+    barangayOverrideId: int("barangay_override_id").references(() => barangayRegistry.id, { onDelete: "set null" }),
+    sourceRowKey: varchar("source_row_key", { length: 64 }),
     municipality: varchar("municipality", { length: 255 }),
     province: varchar("province", { length: 255 }),
     barangay: varchar("barangay", { length: 255 }),
@@ -198,6 +230,7 @@ export const studentsProcessed = mysqlTable(
   (table) => ({
     schoolIdx: index("students_processed_school_idx").on(table.schoolRegistryId),
     studentNoIdx: index("students_processed_student_no_idx").on(table.studentNumber),
+    sourceRowIdx: uniqueIndex("students_processed_source_row_uidx").on(table.sourceRowKey),
     munCourseIdx: index("students_processed_mun_course_idx").on(table.municipality, table.course),
     enrollmentStatusIdx: index("students_processed_enrollment_status_idx").on(table.enrollmentStatus),
     mappingStatusIdx: index("students_processed_mapping_status_idx").on(table.mappingStatus),
@@ -205,6 +238,14 @@ export const studentsProcessed = mysqlTable(
     barangayIdx: index("students_processed_barangay_idx").on(table.barangay),
   })
 );
+
+export const gisStudentConfirmations = mysqlTable("gis_student_confirmations", {
+  studentId: int("student_id").notNull().references(() => studentsProcessed.id, { onDelete: "cascade" }),
+  dimension: varchar("dimension", { length: 8 }).$type<"school" | "barangay">().notNull(),
+  requestedAt: datetime("requested_at").notNull().$default(() => new Date()),
+}, table => ({
+  studentDimension: uniqueIndex("gis_student_confirmation_uidx").on(table.studentId, table.dimension),
+}));
 
 /** Alternate normalized school names for matching engine */
 export const schoolAliases = mysqlTable("school_aliases", {
@@ -214,7 +255,10 @@ export const schoolAliases = mysqlTable("school_aliases", {
   normalizedAlias: varchar("normalized_alias", { length: 255 }).notNull().unique(),
   confidence: int("confidence").notNull().default(100),
   source: varchar("source", { length: 100 }).notNull().default("Manual"),
+  verificationStatus: varchar("verification_status", { length: 30 }).notNull().default("pending"),
+  geographicScope: varchar("geographic_scope", { length: 255 }),
   createdAt: datetime("created_at").notNull().$default(() => new Date()),
+  updatedAt: datetime("updated_at"),
 });
 
 /** Mapping audit logs */
@@ -277,6 +321,7 @@ export const users = mysqlTable("users", {
   username: varchar("username", { length: 255 }).notNull().unique(),
   password: text("password").notNull(),
   role: varchar("role", { length: 100 }).notNull().default("user"),
+  staffPages: json("staff_pages").$type<StaffPage[]>(),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: datetime("created_at").notNull().$default(() => new Date()),
 });

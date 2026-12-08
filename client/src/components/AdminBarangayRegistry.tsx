@@ -1,29 +1,73 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import type { StudentProcessed } from "@shared/schema";
 import { isStudentActiveForProgramGis } from "@shared/programIntelligence";
-import { isBarangayScholar, resolveScholarBarangay } from "@shared/scholarBarangayResolver";
+import { isBarangayScholar, normalizeBarangayName } from "@shared/scholarBarangayResolver";
+import { normalizeGeography } from "@shared/entityResolution";
+import { hasCoordinates } from "@shared/schoolRegistry";
+import { barangayRegistryQueryKey, refreshRegistryMapping, saveVerifiedPin, type BarangayRecord } from "@/lib/gisRegistry";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { useToast } from "@/hooks/use-toast";
-import { Search, MapPin, Edit2, Trash2, Plus, Loader2 } from "lucide-react";
+import { Search, MapPin, Edit2, Trash2, Plus, MoreHorizontal } from "lucide-react";
 
-export function AdminBarangayRegistry({ processedStudents = [] }: { processedStudents?: StudentProcessed[] }) {
-  const { data: barangays = [], isLoading } = useQuery<any[]>({ 
-    queryKey: ["/api/barangay-registry"] 
+const pageSize = 25;
+type BarangayForm = {
+  id?: number;
+  province: string;
+  municipality: string;
+  barangayName: string;
+  normalizedName: string;
+  latitude: number | null;
+  longitude: number | null;
+};
+
+export function AdminBarangayRegistry({ processedStudents = [], editId, onEditOpened }: {
+  processedStudents?: Array<StudentProcessed & { resolvedBarangayRegistryId?: number | null }>; editId?: number; onEditOpened?: () => void;
+}) {
+  const { data: barangays = [], isLoading, isError, refetch } = useQuery<BarangayRecord[]>({
+    queryKey: barangayRegistryQueryKey,
   });
   const queryClient = useQueryClient();
   const { toast } = useToast();
   
   const [search, setSearch] = useState("");
-  const [editingBarangay, setEditingBarangay] = useState<any>(null);
+  const [municipality, setMunicipality] = useState("");
+  const [pinStatus, setPinStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [editingBarangay, setEditingBarangay] = useState<BarangayRecord | null>(null);
+  const [deletingBarangay, setDeletingBarangay] = useState<BarangayRecord | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  useEffect(() => {
+    const barangay = editId ? barangays.find(row => row.id === editId) : undefined;
+    if (!barangay) return;
+    setEditingBarangay(barangay);
+    setIsDialogOpen(true);
+    onEditOpened?.();
+  }, [barangays, editId, onEditOpened]);
+
+  const pinMutation = useMutation({
+    mutationFn: (id: number) => saveVerifiedPin("barangay", id),
+    onSuccess: async () => {
+      await refreshRegistryMapping(queryClient, "barangay");
+      toast({ title: "Barangay pin saved" });
+    },
+    onError: (error) => toast({ title: "Barangay pin unavailable", description: error.message, variant: "destructive" }),
+  });
 
   const saveMutation = useMutation({
-    mutationFn: async (data: any) => {
+    mutationFn: async (data: BarangayForm) => {
       if (data.id) {
         const res = await apiRequest("PATCH", `/api/barangay-registry/${data.id}`, data);
         return res.json();
@@ -33,14 +77,11 @@ export function AdminBarangayRegistry({ processedStudents = [] }: { processedStu
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/barangay-registry"] });
-      toast({ title: "Success", description: "Barangay record saved successfully." });
+      void refreshRegistryMapping(queryClient, "barangay");
+      toast({ title: "Barangay saved" });
       setIsDialogOpen(false);
       setEditingBarangay(null);
     },
-    onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
-    }
   });
 
   const deleteMutation = useMutation({
@@ -48,170 +89,251 @@ export function AdminBarangayRegistry({ processedStudents = [] }: { processedStu
       await apiRequest("DELETE", `/api/barangay-registry/${id}`);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/barangay-registry"] });
-      toast({ title: "Success", description: "Barangay deleted successfully." });
+      void refreshRegistryMapping(queryClient, "barangay");
+      setDeletingBarangay(null);
+      toast({ title: "Barangay deleted" });
     }
   });
 
   const registry = Array.isArray(barangays) ? barangays : [];
+  const lagunaBarangays = registry.filter(row => row.isActive && row.psgc?.startsWith("04034"));
+  const lagunaWithPins = lagunaBarangays.filter(hasCoordinates).length;
   const counts = useMemo(() => {
-    const totals = new Map<string, { active: number; dropped: number }>();
+    const totals = new Map<number, { active: number; dropped: number }>();
     for (const student of processedStudents) {
       if (!isBarangayScholar(student.iskolarNiKap)) continue;
-      const resolved = resolveScholarBarangay(student, registry);
-      if (!resolved) continue;
-      const current = totals.get(resolved.key) ?? { active: 0, dropped: 0 };
+      const id = student.resolvedBarangayRegistryId;
+      if (id == null) continue;
+      const current = totals.get(id) ?? { active: 0, dropped: 0 };
       if (student.enrollmentStatus?.toLowerCase() === "dropped") current.dropped++;
       else if (isStudentActiveForProgramGis(student)) current.active++;
-      totals.set(resolved.key, current);
+      totals.set(id, current);
     }
     return totals;
-  }, [processedStudents, barangays]);
+  }, [processedStudents]);
 
-  const filteredBarangays = registry.filter(b => {
-    if (!search) return true;
-    const q = search.toLowerCase();
-    return b.barangayName.toLowerCase().includes(q) || b.municipality.toLowerCase().includes(q);
-  });
+  const municipalities = [...new Set(registry.map(row => row.municipality).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  const terms = normalizeGeography(search).split(" ").filter(Boolean);
+  const filteredBarangays = registry.filter(row => {
+    if (municipality && municipality !== row.municipality) return false;
+    const status = !row.isActive ? "inactive" : hasCoordinates(row) ? "pinned" : "missing";
+    if (pinStatus !== "all" && pinStatus !== status) return false;
+    const searchable = normalizeGeography([row.barangayName, row.municipality, row.province, row.psgc].join(" "));
+    return terms.every(term => searchable.includes(term));
+  }).sort((a, b) => a.municipality.localeCompare(b.municipality) || a.barangayName.localeCompare(b.barangayName, undefined, { numeric: true }));
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredBarangays.length / pageSize)));
+  const pageRows = filteredBarangays.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
-    const data = {
+    const barangayName = String(formData.get("barangayName") ?? "").trim();
+    const data: BarangayForm = {
       id: editingBarangay?.id,
-      province: formData.get("province") || "Laguna",
-      municipality: formData.get("municipality"),
-      barangayName: formData.get("barangayName"),
-      normalizedName: (formData.get("barangayName") as string).toLowerCase(),
-      latitude: parseFloat(formData.get("latitude") as string) || null,
-      longitude: parseFloat(formData.get("longitude") as string) || null,
+      province: String(formData.get("province") ?? "").trim(),
+      municipality: String(formData.get("municipality") ?? "").trim(),
+      barangayName,
+      normalizedName: normalizeBarangayName(barangayName),
+      latitude: formData.get("latitude") ? Number(formData.get("latitude")) : null,
+      longitude: formData.get("longitude") ? Number(formData.get("longitude")) : null,
     };
     saveMutation.mutate(data);
   };
 
   const openNew = () => {
+    saveMutation.reset();
     setEditingBarangay(null);
     setIsDialogOpen(true);
   };
 
-  const openEdit = (barangay: any) => {
+  const openEdit = (barangay: BarangayRecord) => {
+    saveMutation.reset();
     setEditingBarangay(barangay);
     setIsDialogOpen(true);
   };
 
-  if (isLoading) {
-    return (
-      <div className="flex h-40 items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-3 sm:items-center">
         <div>
-          <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <MapPin className="h-5 w-5 text-indigo-600" />
-            Barangay Geocode Registry
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            Manage the list of barangays used by the map engine. Ensure names match student records.
-          </p>
+          <h2 className="text-xl font-semibold tracking-tight">Barangay Registry</h2>
+          {!isLoading && !isError && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              {lagunaWithPins.toLocaleString()} of {lagunaBarangays.length.toLocaleString()} registered Laguna barangays have map pins.
+            </p>
+          )}
         </div>
-        <Button onClick={openNew} className="gap-2 bg-indigo-600 hover:bg-indigo-700 text-white">
-          <Plus className="h-4 w-4" />
-          Add Barangay
+        <Button size="sm" onClick={openNew}>
+          <Plus aria-hidden /> Add barangay
         </Button>
-      </div>
+      </header>
 
-      <div className="flex items-center gap-2 bg-card p-2 rounded-lg border border-border/60 shadow-sm w-full max-w-sm">
-        <Search className="h-4 w-4 text-muted-foreground ml-2" />
-        <Input 
-          placeholder="Search barangay or municipality..." 
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="border-0 shadow-none focus-visible:ring-0 px-2 bg-transparent text-foreground placeholder:text-muted-foreground"
-        />
-      </div>
+      <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
+        <div className="flex flex-wrap items-center gap-2 border-b p-3 sm:p-4">
+          <div className="relative min-w-0 basis-full sm:max-w-sm sm:flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input aria-label="Search barangays" placeholder="Search barangay, municipality, or PSGC" value={search}
+              className="h-9 pl-9" onChange={event => { setSearch(event.target.value); setPage(1); }} />
+          </div>
+          <Select value={municipality || "all"} onValueChange={value => { setMunicipality(value === "all" ? "" : value); setPage(1); }}>
+            <SelectTrigger aria-label="Filter by municipality" className="h-9 w-40"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All municipalities</SelectItem>
+              {municipalities.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={pinStatus} onValueChange={value => { setPinStatus(value); setPage(1); }}>
+            <SelectTrigger aria-label="Filter by pin status" className="h-9 w-32"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All statuses</SelectItem>
+              <SelectItem value="pinned">Has pin</SelectItem>
+              <SelectItem value="missing">Needs pin</SelectItem>
+              <SelectItem value="inactive">Inactive</SelectItem>
+            </SelectContent>
+          </Select>
+          {(search || municipality || pinStatus !== "all") && (
+            <Button size="sm" variant="ghost" onClick={() => { setSearch(""); setMunicipality(""); setPinStatus("all"); setPage(1); }}>
+              Clear filters
+            </Button>
+          )}
+        </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {filteredBarangays.map((b) => {
-          const key = `${b.municipality.toLowerCase()}__${b.barangayName.toLowerCase()}`;
-          const total = counts.get(key) ?? { active: 0, dropped: 0 };
-          const hasGps = b.latitude != null && b.longitude != null;
-          return (
-            <article key={b.id} className="rounded-md border border-border bg-card p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h4 className="font-semibold text-foreground break-words">{b.barangayName}</h4>
-                  <p className="text-sm text-muted-foreground">{b.municipality}, {b.province}</p>
-                </div>
-                <div className="flex shrink-0 gap-1">
-                  <Button variant="ghost" size="icon" title="Edit barangay" aria-label={`Edit ${b.barangayName}`} onClick={() => openEdit(b)}><Edit2 className="h-4 w-4" /></Button>
-                  <Button variant="ghost" size="icon" title="Delete barangay" aria-label={`Delete ${b.barangayName}`} onClick={() => {
-                    if (confirm(`Are you sure you want to delete ${b.barangayName}?`)) deleteMutation.mutate(b.id);
-                  }}><Trash2 className="h-4 w-4 text-red-500" /></Button>
-                </div>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-3 text-sm">
-                <div><span className="block text-xs text-muted-foreground">Active scholars</span><strong>{total.active}</strong></div>
-                <div><span className="block text-xs text-muted-foreground">Dropped</span><strong>{total.dropped}</strong></div>
-              </div>
-              <p className="mt-3 font-mono text-xs text-muted-foreground">{hasGps ? `${b.latitude}, ${b.longitude}` : "GPS missing"}</p>
-              {!b.isActive && <p className="mt-1 text-xs text-amber-600">Inactive</p>}
-            </article>
-          );
-        })}
-        {filteredBarangays.length === 0 && <p className="py-8 text-sm text-muted-foreground">No barangays found.</p>}
-      </div>
+        <Table aria-label="Barangay registry" aria-busy={isLoading} className="table-fixed">
+          <TableHeader className="bg-muted/40">
+            <TableRow className="hover:bg-transparent">
+              <TableHead scope="col" className="h-10 px-3 sm:px-4">Barangay</TableHead>
+              <TableHead scope="col" className="hidden h-10 w-[23%] lg:table-cell">Municipality</TableHead>
+              <TableHead scope="col" className="h-10 w-16 px-2 text-right sm:w-20">Active<span className="sr-only"> scholars</span></TableHead>
+              <TableHead scope="col" className="hidden h-10 w-24 text-right sm:table-cell">Dropped</TableHead>
+              <TableHead scope="col" className="hidden h-10 w-28 sm:table-cell">Map pin</TableHead>
+              <TableHead scope="col" className="h-10 w-12 px-1 text-center sm:w-16"><span className="sr-only">Actions</span></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {isLoading || isError || pageRows.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
+                  {isLoading ? <span role="status">Loading barangays…</span> : isError ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <span role="alert">Could not load the barangay registry.</span>
+                      <Button variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button>
+                    </div>
+                  ) : "No barangays match your filters."}
+                </TableCell>
+              </TableRow>
+            ) : pageRows.map(row => {
+              const total = counts.get(row.id);
+              const hasPin = hasCoordinates(row);
+              const findingPin = pinMutation.isPending && pinMutation.variables === row.id;
+              const status = findingPin ? "Locating…" : !row.isActive ? "Inactive" : hasPin ? "Has pin" : "Needs pin";
+              return (
+                <TableRow key={row.id}>
+                  <TableCell className="break-words px-3 py-2.5 sm:px-4">
+                    <div className="font-medium">{row.barangayName}</div>
+                    <div className="text-xs text-muted-foreground lg:hidden">{row.municipality}, {row.province}</div>
+                    <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground">
+                      {row.psgc && <span>{row.psgc}</span>}
+                      <span className="sm:hidden">{status}</span>
+                      {Boolean(total?.dropped) && <span className="sm:hidden">{total?.dropped} dropped</span>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden break-words py-2.5 text-muted-foreground lg:table-cell">
+                    {row.municipality}<span className="block text-xs">{row.province}</span>
+                  </TableCell>
+                  <TableCell className="px-2 py-2.5 text-right tabular-nums">{total?.active ?? 0}</TableCell>
+                  <TableCell className="hidden py-2.5 text-right tabular-nums text-muted-foreground sm:table-cell">{total?.dropped ?? 0}</TableCell>
+                  <TableCell className="hidden py-2.5 sm:table-cell">
+                    <Badge variant={row.isActive && hasPin ? "secondary" : "outline"} className="whitespace-nowrap font-medium">
+                      {status}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="px-1 py-2 text-center">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" className="size-9" aria-label={`Actions for ${row.barangayName}, ${row.municipality}`}>
+                          <MoreHorizontal aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {row.isActive && !hasPin && (
+                          <DropdownMenuItem disabled={pinMutation.isPending} onSelect={() => pinMutation.mutate(row.id)}>
+                            <MapPin aria-hidden /> Find pin
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onSelect={() => openEdit(row)}><Edit2 aria-hidden /> Edit barangay</DropdownMenuItem>
+                        <DropdownMenuItem className="text-destructive" onSelect={() => { deleteMutation.reset(); setDeletingBarangay(row); }}>
+                          <Trash2 aria-hidden /> Delete barangay
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+        {!isError && <TablePagination page={currentPage} pageSize={pageSize} total={filteredBarangays.length} label="barangays" onPageChange={setPage} />}
+      </section>
 
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+      <Dialog open={isDialogOpen} onOpenChange={open => { if (!saveMutation.isPending) setIsDialogOpen(open); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editingBarangay ? "Edit Barangay" : "Add Barangay"}</DialogTitle>
+            <DialogTitle>{editingBarangay ? "Edit barangay" : "Add barangay"}</DialogTitle>
+            <DialogDescription>Enter the official barangay name and municipality. Coordinates are optional.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSubmit} className="space-y-4 pt-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Municipality</Label>
-                <Input name="municipality" defaultValue={editingBarangay?.municipality || ""} required />
-              </div>
-              <div className="space-y-2">
-                <Label>Province</Label>
-                <Input name="province" defaultValue={editingBarangay?.province || "Laguna"} required />
-              </div>
-            </div>
-            
+          <form key={editingBarangay?.id ?? "new"} onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <Label>Barangay Name (Strict spelling)</Label>
-              <Input name="barangayName" defaultValue={editingBarangay?.barangayName || ""} required placeholder="e.g. De La Paz" />
-              <p className="text-[10px] text-muted-foreground leading-tight">
-                This must exactly match (or strictly fuzzy match) the text encoded by students to link them automatically.
-              </p>
+              <Label htmlFor="barangay-name">Barangay name</Label>
+              <Input id="barangay-name" name="barangayName" defaultValue={editingBarangay?.barangayName ?? ""} required />
             </div>
-
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label>Latitude</Label>
-                <Input name="latitude" type="number" step="any" defaultValue={editingBarangay?.latitude || ""} />
+                <Label htmlFor="barangay-municipality">Municipality</Label>
+                <Input id="barangay-municipality" name="municipality" defaultValue={editingBarangay?.municipality ?? ""} required />
               </div>
               <div className="space-y-2">
-                <Label>Longitude</Label>
-                <Input name="longitude" type="number" step="any" defaultValue={editingBarangay?.longitude || ""} />
+                <Label htmlFor="barangay-province">Province</Label>
+                <Input id="barangay-province" name="province" defaultValue={editingBarangay?.province ?? "Laguna"} required />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="barangay-latitude">Latitude</Label>
+                <Input id="barangay-latitude" name="latitude" type="number" step="any" min={-90} max={90} defaultValue={editingBarangay?.latitude ?? ""} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="barangay-longitude">Longitude</Label>
+                <Input id="barangay-longitude" name="longitude" type="number" step="any" min={-180} max={180} defaultValue={editingBarangay?.longitude ?? ""} />
               </div>
             </div>
-
+            {saveMutation.isError && <p role="alert" className="text-sm text-destructive">{saveMutation.error.message}</p>}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={saveMutation.isPending}>
-                {saveMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Save Barangay
-              </Button>
+              <Button type="button" variant="outline" disabled={saveMutation.isPending} onClick={() => setIsDialogOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save barangay"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={deletingBarangay !== null} onOpenChange={open => {
+        if (!open && !deleteMutation.isPending) setDeletingBarangay(null);
+      }}>
+        <AlertDialogContent className="w-[calc(100%-1.5rem)] rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deletingBarangay?.barangayName}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes the registry entry for {deletingBarangay?.municipality}, {deletingBarangay?.province} and may affect scholar matches.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteMutation.isError && <p role="alert" className="text-sm text-destructive">{deleteMutation.error.message}</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>Cancel</AlertDialogCancel>
+            <Button variant="destructive" disabled={deleteMutation.isPending}
+              onClick={() => { if (deletingBarangay) deleteMutation.mutate(deletingBarangay.id); }}>
+              {deleteMutation.isPending ? "Deleting…" : "Delete barangay"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

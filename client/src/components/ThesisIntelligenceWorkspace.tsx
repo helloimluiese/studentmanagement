@@ -1,62 +1,58 @@
-import React, { useMemo, useState } from "react";
-import {
-  BarChart3,
-  Building2,
-  Compass,
-  GraduationCap,
-  MapPin,
-  School,
-  Search,
-  TrendingUp,
-  Users,
-  ChevronRight,
-  PieChart,
-  Sparkles,
-} from "lucide-react";
-import { PredictiveAnalyticsPanel } from "./PredictiveAnalyticsPanel";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { Compass, MapPin, Search } from "lucide-react";
+import { PageHeader, PageSkeleton, PageState } from "@/components/ui/workspace-page";
+import { hasCoordinates } from "@shared/schoolRegistry";
+import { getProgramDistribution } from "@shared/programRecognition";
+import { EnrollmentActivity } from "./EnrollmentActivity";
+import { TablePagination } from "@/components/ui/table-pagination";
+
+const PredictiveAnalyticsPanel = lazy(() => import("./PredictiveAnalyticsPanel").then(module => ({ default: module.PredictiveAnalyticsPanel })));
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
-import type { SchoolRegistry, StudentProcessed } from "@shared/schema";
+import type { StudentProcessed } from "@shared/schema";
 import { isStudentActiveForProgramGis, type ProgramAnalytics, type ProgramSchoolRegistry } from "@shared/programIntelligence";
 
 interface ThesisIntelligenceWorkspaceProps {
-  schools: SchoolRegistry[];
   processedStudents: StudentProcessed[];
-  studentDataMessage?: string;
+  loading: boolean;
+  unavailable: boolean;
+  retry: () => void;
   programSchools: ProgramSchoolRegistry[];
   programAnalytics?: ProgramAnalytics | null;
-  onLaunchDefenseMode: () => void;
-  onSelectSchoolOnMap: (schoolId: number) => void;
+  onLaunchDefenseMode?: () => void;
+  onSelectSchoolOnMap?: (schoolId: number) => void;
 }
 
 export function ThesisIntelligenceWorkspace({
-  schools,
   processedStudents,
-  studentDataMessage,
+  loading,
+  unavailable,
+  retry,
   programSchools,
   programAnalytics,
   onLaunchDefenseMode,
   onSelectSchoolOnMap,
 }: ThesisIntelligenceWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<"feeders" | "municipalities" | "departments" | "demographics" | "ml_forecast">("feeders");
   const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
 
   const activeStudents = useMemo(
     () => processedStudents.filter(isStudentActiveForProgramGis),
     [processedStudents],
   );
   const totalEnrollees = activeStudents.length;
-  const mappedSchools = useMemo(() => schools.filter((s) => s.latitude && s.longitude), [schools]);
 
   // Municipal Breakdown
   const municipalStats = useMemo(() => {
     const map = new Map<string, { municipality: string; schoolsCount: number; studentCount: number }>();
     for (const school of programSchools) {
-      const muni = (school.municipality || "Unspecified").trim().toUpperCase();
+      if (school.totalStudentCount === 0) continue;
+      const muni = school.municipality?.trim().toUpperCase() || "Unspecified";
       const existing = map.get(muni) || { municipality: muni, schoolsCount: 0, studentCount: 0 };
       existing.schoolsCount += 1;
       existing.studentCount += school.totalStudentCount || 0;
@@ -65,27 +61,9 @@ export function ThesisIntelligenceWorkspace({
     return Array.from(map.values()).sort((a, b) => b.studentCount - a.studentCount);
   }, [programSchools]);
 
-  // Laguna vs Outside Laguna reach
-  const catchmentBreakdown = useMemo(() => {
-    let lagunaCount = 0;
-    let outsideCount = 0;
-    for (const school of programSchools) {
-      const prov = (school.province || "Laguna").toLowerCase();
-      const count = school.totalStudentCount || 0;
-      if (prov.includes("laguna")) {
-        lagunaCount += count;
-      } else {
-        outsideCount += count;
-      }
-    }
-    const total = lagunaCount + outsideCount || 1;
-    return {
-      lagunaCount,
-      lagunaPercent: Math.round((lagunaCount / total) * 100),
-      outsideCount,
-      outsidePercent: Math.round((outsideCount / total) * 100),
-    };
-  }, [programSchools]);
+  const lagunaStudents = useMemo(() => programSchools
+    .filter(school => school.province?.trim().toLowerCase() === "laguna")
+    .reduce((count, school) => count + school.totalStudentCount, 0), [programSchools]);
 
   // Ranked Feeder Schools
   const rankedFeeders = useMemo(() => {
@@ -138,125 +116,58 @@ export function ThesisIntelligenceWorkspace({
     };
   }, [activeStudents]);
 
-  if (studentDataMessage || totalEnrollees === 0) {
+  const programs = useMemo(() => getProgramDistribution(activeStudents), [activeStudents]);
+  const feederSearch = searchQuery.trim().toLowerCase();
+  const filteredFeeders = useMemo(() => rankedFeeders.filter(school =>
+    !feederSearch || school.schoolName.toLowerCase().includes(feederSearch) ||
+    (school.municipality ?? "").toLowerCase().includes(feederSearch),
+  ), [rankedFeeders, feederSearch]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredFeeders.length / pageSize)));
+  const startIndex = (currentPage - 1) * pageSize;
+  const visibleFeeders = filteredFeeders.slice(startIndex, startIndex + pageSize);
+
+  if (loading) return <PageSkeleton label="Loading enrollment analytics" layout="analytics" />;
+  if (unavailable || totalEnrollees === 0) {
     return (
-      <Card className="mx-auto w-full max-w-7xl">
-        <CardHeader>
-          <CardTitle>Student &amp; Feeder Analytics</CardTitle>
-          <CardDescription role="status">
-            {studentDataMessage ?? "No active student records yet."}
-          </CardDescription>
-        </CardHeader>
-      </Card>
+      <div className="space-y-4">
+        <PageHeader title="Analytics" />
+        <PageState title={unavailable ? "Could not load analytics data" : "No active student records"}
+          onRetry={unavailable ? retry : undefined} />
+      </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 pb-12 w-full">
-      {/* Clean Standard Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/60 pb-5">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
-              <BarChart3 className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">Student & Feeder Analytics</h1>
-              <p className="text-xs text-muted-foreground">
-                Admissions geographic distribution, feeder schools ranking, and departmental enrollment breakdown.
-              </p>
-            </div>
+    <div className="space-y-5">
+      <PageHeader title="Analytics" actions={
+        onLaunchDefenseMode && <Button size="sm" variant="outline" onClick={onLaunchDefenseMode}><Compass aria-hidden /> Map presentation</Button>
+      } />
+      <dl className="workspace-reveal grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          ["Active students", totalEnrollees],
+          ["Feeder schools with pins", rankedFeeders.filter(hasCoordinates).length],
+          ["Students from Laguna feeder schools", lagunaStudents],
+          ["Feeder municipalities", municipalStats.filter(item => item.municipality !== "Unspecified").length],
+        ].map(([label, count]) => (
+          <div key={label} className="workspace-surface p-3 sm:p-4">
+            <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums">{count.toLocaleString()}</dd>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onLaunchDefenseMode}
-            className="h-9 gap-1.5 rounded-xl border-border/60 bg-card px-3.5 text-xs font-semibold text-foreground shadow-sm hover:bg-muted/50 transition-all"
-          >
-            <Compass className="h-3.5 w-3.5 text-primary" />
-            View on Map
-          </Button>
-        </div>
-      </div>
-
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Total Enrollees</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-sky-500/10 text-sky-500">
-              <Users className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-foreground">{totalEnrollees.toLocaleString()}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Active student cohort</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Mapped Feeders</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-500/10 text-indigo-500">
-              <School className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-foreground">{mappedSchools.length}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Geocoded high schools</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Laguna Reach</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-500/10 text-emerald-500">
-              <TrendingUp className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-foreground">{catchmentBreakdown.lagunaPercent}%</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">{catchmentBreakdown.lagunaCount.toLocaleString()} in-province</p>
-        </Card>
-
-        <Card className="rounded-2xl border-border/60 bg-card/80 p-4 shadow-sm backdrop-blur-xl">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Municipalities</span>
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-amber-500/10 text-amber-500">
-              <Building2 className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-2 text-2xl font-extrabold text-foreground">{municipalStats.filter((m) => m.studentCount > 0).length}</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Active municipal LGUs</p>
-        </Card>
-      </div>
-
-      {/* Standard Navigation Tabs */}
-      <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as any)} className="w-full">
-        <TabsList className="grid h-auto min-h-11 w-full grid-cols-2 rounded-xl border border-border/60 bg-card/60 p-1 shadow-sm sm:grid-cols-5">
-          <TabsTrigger value="feeders" className="flex items-center gap-2 rounded-lg text-xs font-semibold text-muted-foreground data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-sm">
-            <School className="h-3.5 w-3.5" />
-            Top Feeder Schools
-          </TabsTrigger>
-          <TabsTrigger value="municipalities" className="flex items-center gap-2 rounded-lg text-xs font-semibold text-muted-foreground data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-sm">
-            <Building2 className="h-3.5 w-3.5" />
-            Municipalities
-          </TabsTrigger>
-          <TabsTrigger value="departments" className="flex items-center gap-2 rounded-lg text-xs font-semibold text-muted-foreground data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-sm">
-            <GraduationCap className="h-3.5 w-3.5" />
-            Departments &amp; Programs
-          </TabsTrigger>
-          <TabsTrigger value="demographics" className="flex items-center gap-2 rounded-lg text-xs font-semibold text-muted-foreground data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-sm">
-            <PieChart className="h-3.5 w-3.5" />
-            Demographics
-          </TabsTrigger>
-          <TabsTrigger value="ml_forecast" className="flex items-center gap-2 rounded-lg text-xs font-semibold text-muted-foreground data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-sm">
-            <Sparkles className="h-3.5 w-3.5" />
-            AI &amp; ML Forecasting
-          </TabsTrigger>
+        ))}
+      </dl>
+      <Tabs defaultValue="feeders" className="min-w-0">
+        <TabsList aria-label="Analytics views" className="flex h-auto flex-wrap justify-start gap-1">
+          <TabsTrigger value="feeders">Feeder schools</TabsTrigger>
+          <TabsTrigger value="municipalities">Municipalities</TabsTrigger>
+          <TabsTrigger value="departments">Departments</TabsTrigger>
+          <TabsTrigger value="demographics">Demographics</TabsTrigger>
+          <TabsTrigger value="activity">Enrollment</TabsTrigger>
+          <TabsTrigger value="ml_forecast">Forecasts</TabsTrigger>
         </TabsList>
 
         {/* TAB 1: Feeder School Ranking */}
         <TabsContent value="feeders" className="space-y-4 pt-3">
-          <Card className="rounded-2xl border-border/60 bg-card/80 shadow-sm backdrop-blur-xl overflow-hidden">
+          <Card className="rounded-lg border-border bg-card shadow-sm">
             <CardHeader className="border-b border-border/40 pb-4">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
@@ -268,83 +179,82 @@ export function ThesisIntelligenceWorkspace({
                 <div className="relative w-full sm:w-64">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                   <Input
+                    aria-label="Search feeder schools"
                     placeholder="Search schools or municipality..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(event) => { setSearchQuery(event.target.value); setPage(1); }}
                     className="h-9 pl-9 rounded-xl bg-background/80 text-xs border-border/60 text-foreground placeholder:text-muted-foreground focus-visible:ring-primary"
                   />
                 </div>
               </div>
             </CardHeader>
 
-            <div className="max-h-[520px] overflow-auto gis-custom-scrollbar">
-              <Table>
-                <TableHeader className="bg-muted/40 sticky top-0 z-10 border-b border-border/40">
-                  <TableRow className="text-[10.5px] uppercase tracking-wider text-muted-foreground hover:bg-transparent border-b border-border/40">
-                    <TableHead className="w-12 text-center font-bold text-muted-foreground">#</TableHead>
-                    <TableHead className="font-bold text-muted-foreground">Feeder High School</TableHead>
-                    <TableHead className="font-bold text-muted-foreground">Municipality</TableHead>
-                    <TableHead className="text-right font-bold text-muted-foreground">Enrollees</TableHead>
-                    <TableHead className="text-right font-bold text-muted-foreground">Share</TableHead>
-                    <TableHead className="text-center font-bold text-muted-foreground">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rankedFeeders
-                    .filter((s) => {
-                      if (!searchQuery) return true;
-                      const q = searchQuery.toLowerCase();
-                      return s.schoolName.toLowerCase().includes(q) || (s.municipality || "").toLowerCase().includes(q);
-                    })
-                    .slice(0, 60)
-                    .map((school, index) => {
-                      const count = school.totalStudentCount || (school as any).studentCount || 0;
-                      const pct = ((count / totalEnrollees) * 100).toFixed(1);
-                      return (
-                        <TableRow key={school.id} className="hover:bg-muted/40 transition-colors border-b border-border/30">
-                          <TableCell className="text-center font-mono text-xs text-muted-foreground font-semibold">
-                            {index + 1}
-                          </TableCell>
-                          <TableCell>
-                            <span className="font-semibold text-foreground text-xs block">{school.schoolName}</span>
-                            <span className="text-[10px] text-muted-foreground">{school.schoolType || "Secondary Feeder"}</span>
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground font-medium">
-                            {school.municipality || "Laguna"}
-                          </TableCell>
-                          <TableCell className="text-right font-bold text-xs text-foreground tabular-nums">
-                            {count.toLocaleString()}
-                          </TableCell>
-                          <TableCell className="text-right font-semibold text-xs text-primary tabular-nums">
-                            {pct}%
-                          </TableCell>
-                          <TableCell className="text-center">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 gap-1 px-2.5 text-[11px] font-semibold text-foreground/80 hover:text-primary hover:bg-muted/60 rounded-lg"
-                              onClick={() => onSelectSchoolOnMap(school.id)}
-                            >
-                              <MapPin className="h-3 w-3 text-primary" />
-                              View
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                </TableBody>
-              </Table>
-            </div>
+            <table aria-label="Feeder School Ranking" className="w-full table-fixed text-xs">
+              <TableHeader className="sticky top-0 z-10 bg-card shadow-sm">
+                <TableRow className="text-[10.5px] uppercase tracking-wider text-muted-foreground hover:bg-transparent border-b border-border/40">
+                  <TableHead scope="col" className="h-10 w-8 px-1 text-center font-bold sm:w-12">#</TableHead>
+                  <TableHead scope="col" className="h-10 px-2 font-bold sm:px-4">Feeder School</TableHead>
+                  <TableHead scope="col" className="hidden h-10 w-[23%] font-bold sm:table-cell">Municipality</TableHead>
+                  <TableHead scope="col" className="h-10 w-16 px-2 text-right font-bold sm:w-24 sm:px-4">Enrollees</TableHead>
+                  <TableHead scope="col" className="h-10 w-12 px-2 text-right font-bold sm:w-16 sm:px-4">Share</TableHead>
+                  {onSelectSchoolOnMap && <TableHead scope="col" className="h-10 w-12 px-1 text-center font-bold sm:w-24 sm:px-4">Action</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visibleFeeders.length === 0 ? (
+                  <TableRow><TableCell colSpan={onSelectSchoolOnMap ? 6 : 5} className="h-24 text-center text-muted-foreground">No feeder schools found.</TableCell></TableRow>
+                ) : visibleFeeders.map((school, index) => {
+                    const count = school.totalStudentCount;
+                    const pct = ((count / totalEnrollees) * 100).toFixed(1);
+                    const municipality = school.municipality || "Unspecified";
+                    const schoolType = school.schoolType || "";
+                    return (
+                      <TableRow key={school.id} className="h-14 border-b border-border/30 hover:bg-muted/40">
+                        <TableCell className="px-1 py-2 text-center font-mono text-muted-foreground">
+                          {startIndex + index + 1}
+                        </TableCell>
+                        <TableCell className="px-2 py-2 sm:px-4">
+                          <span title={school.schoolName} className="block truncate font-semibold text-foreground">{school.schoolName}</span>
+                          <span title={schoolType} className="hidden truncate text-[10px] text-muted-foreground sm:block">{schoolType}</span>
+                          <span title={municipality} className="block truncate text-[10px] text-muted-foreground sm:hidden">{municipality}</span>
+                        </TableCell>
+                        <TableCell className="hidden py-2 font-medium text-muted-foreground sm:table-cell">
+                          <span title={municipality} className="block truncate">{municipality}</span>
+                        </TableCell>
+                        <TableCell className="px-2 py-2 text-right font-bold text-foreground tabular-nums sm:px-4">
+                          {count.toLocaleString()}
+                        </TableCell>
+                        <TableCell className="px-2 py-2 text-right font-semibold text-primary tabular-nums sm:px-4">
+                          {pct}%
+                        </TableCell>
+                        {onSelectSchoolOnMap && <TableCell className="px-1 py-2 text-center sm:px-4">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2.5 text-[11px] font-semibold text-foreground/80 hover:text-primary hover:bg-muted/60 rounded-lg"
+                            aria-label={`View ${school.schoolName} on the map`}
+                            onClick={() => onSelectSchoolOnMap(school.id)}
+                          >
+                            <MapPin className="h-3 w-3 text-primary" />
+                            <span className="hidden sm:inline">View</span>
+                          </Button>
+                        </TableCell>}
+                      </TableRow>
+                    );
+                  })}
+              </TableBody>
+            </table>
+            <TablePagination page={currentPage} pageSize={pageSize} total={filteredFeeders.length} label="schools" onPageChange={setPage} />
           </Card>
         </TabsContent>
 
         {/* TAB 2: Municipalities */}
         <TabsContent value="municipalities" className="space-y-4 pt-3">
-          <Card className="rounded-2xl border-border/60 bg-card/80 p-6 shadow-sm backdrop-blur-xl">
+          <Card className="rounded-lg border-border bg-card p-6 shadow-sm">
             <div className="border-b border-border/40 pb-4 mb-4">
-              <CardTitle className="text-base font-bold text-foreground">Municipal Enrollment Distribution</CardTitle>
+              <CardTitle className="text-base font-bold text-foreground">Feeder school municipalities</CardTitle>
               <CardDescription className="text-xs text-muted-foreground">
-                Student admissions totals aggregated across Laguna local government units.
+                Grouped by the location of the feeder school.
               </CardDescription>
             </div>
 
@@ -363,11 +273,11 @@ export function ThesisIntelligenceWorkspace({
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-muted/60">
                       <div
-                        className="h-full rounded-full bg-primary transition-all duration-300"
+                        className="workspace-chart-fill bg-[hsl(var(--chart-1))]"
                         style={{ width: `${pctOfMax}%` }}
                       />
                     </div>
-                    <p className="text-[10.5px] text-muted-foreground">{muni.schoolsCount} feeding institutions</p>
+                    <p className="text-xs text-muted-foreground">{muni.schoolsCount} feeder schools</p>
                   </div>
                 );
               })}
@@ -377,9 +287,20 @@ export function ThesisIntelligenceWorkspace({
 
         {/* TAB 3: Departments & Programs */}
         <TabsContent value="departments" className="space-y-4 pt-3">
+          <Card>
+            <CardHeader><CardTitle>Program enrollment</CardTitle></CardHeader>
+            <Table aria-label="Enrollment by program">
+              <TableHeader><TableRow><TableHead scope="col">Program</TableHead><TableHead scope="col">Department</TableHead>
+                <TableHead scope="col" className="text-right">Students</TableHead></TableRow></TableHeader>
+              <TableBody>{programs.map(program => (
+                <TableRow key={program.code}><TableCell>{program.program}</TableCell><TableCell>{program.departmentName}</TableCell>
+                  <TableCell className="text-right tabular-nums">{program.count.toLocaleString()}</TableCell></TableRow>
+              ))}</TableBody>
+            </Table>
+          </Card>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {collegePipelines.map((college) => (
-              <Card key={college.collegeCode} className="rounded-2xl border-border/60 bg-card/80 shadow-sm backdrop-blur-xl flex flex-col justify-between overflow-hidden">
+              <Card key={college.collegeCode} className="rounded-lg border-border bg-card shadow-sm flex flex-col justify-between overflow-hidden">
                 <CardHeader className="pb-3 border-b border-border/40 bg-muted/20">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -404,7 +325,7 @@ export function ThesisIntelligenceWorkspace({
                   </p>
                   <div className="space-y-1.5">
                     {college.topFeedingSchools.length === 0 ? (
-                      <p className="text-xs text-muted-foreground italic">Distributed across regional schools</p>
+                      <p className="text-xs text-muted-foreground italic">No feeder schools in this breakdown</p>
                     ) : (
                       college.topFeedingSchools.map((school: any, i: number) => (
                         <div key={school.id} className="flex items-center justify-between text-xs py-1 border-b border-border/30 last:border-0">
@@ -427,10 +348,10 @@ export function ThesisIntelligenceWorkspace({
         {/* TAB 4: Demographics */}
         <TabsContent value="demographics" className="space-y-4 pt-3">
           <div className="grid gap-4 md:grid-cols-2">
-            <Card className="rounded-2xl border-border/60 bg-card/80 p-6 shadow-sm backdrop-blur-xl space-y-4">
+            <Card className="rounded-lg border-border bg-card p-6 shadow-sm space-y-4">
               <div className="border-b border-border/40 pb-3">
                 <CardTitle className="text-sm font-bold text-foreground">Entry Classification</CardTitle>
-                <CardDescription className="text-xs text-muted-foreground">Distribution of freshmen vs transferees</CardDescription>
+                <CardDescription className="text-xs text-muted-foreground">Admission type recorded on active student records</CardDescription>
               </div>
 
               <div className="space-y-3">
@@ -442,7 +363,7 @@ export function ThesisIntelligenceWorkspace({
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted/60">
                   <div
-                    className="h-full rounded-full bg-sky-500"
+                    className="workspace-chart-fill bg-[hsl(var(--chart-1))]"
                     style={{ width: `${totalEnrollees > 0 ? Math.round((demographics.freshmen / totalEnrollees) * 100) : 0}%` }}
                   />
                 </div>
@@ -455,17 +376,20 @@ export function ThesisIntelligenceWorkspace({
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted/60">
                   <div
-                    className="h-full rounded-full bg-indigo-500"
+                    className="workspace-chart-fill bg-[hsl(var(--chart-2))]"
                     style={{ width: `${totalEnrollees > 0 ? Math.round((demographics.transferees / totalEnrollees) * 100) : 0}%` }}
                   />
                 </div>
+                {demographics.otherEntry > 0 && <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs">
+                  <span>Other or unspecified</span>
+                  <span className="tabular-nums">{demographics.otherEntry.toLocaleString()}</span>
+                </div>}
               </div>
             </Card>
 
-            <Card className="rounded-2xl border-border/60 bg-card/80 p-6 shadow-sm backdrop-blur-xl space-y-4">
+            <Card className="rounded-lg border-border bg-card p-6 shadow-sm space-y-4">
               <div className="border-b border-border/40 pb-3">
                 <CardTitle className="text-sm font-bold text-foreground">Year Level Distribution</CardTitle>
-                <CardDescription className="text-xs text-muted-foreground">Enrollees categorized by academic standing</CardDescription>
               </div>
 
               <div className="space-y-3">
@@ -478,7 +402,7 @@ export function ThesisIntelligenceWorkspace({
                         <span className="font-mono font-bold text-foreground">{count.toLocaleString()} ({pct}%)</span>
                       </div>
                       <div className="h-2 w-full overflow-hidden rounded-full bg-muted/60">
-                        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                        <div className="workspace-chart-fill bg-[hsl(var(--chart-3))]" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
                   );
@@ -488,8 +412,11 @@ export function ThesisIntelligenceWorkspace({
           </div>
         </TabsContent>
 
+        <TabsContent value="activity" className="pt-3"><EnrollmentActivity students={activeStudents} /></TabsContent>
         <TabsContent value="ml_forecast">
-          <PredictiveAnalyticsPanel onSelectSchoolOnMap={onSelectSchoolOnMap} />
+          <Suspense fallback={<PageSkeleton label="Loading forecasts" />}>
+            <PredictiveAnalyticsPanel onSelectSchoolOnMap={onSelectSchoolOnMap} />
+          </Suspense>
         </TabsContent>
       </Tabs>
     </div>

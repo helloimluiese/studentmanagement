@@ -1,82 +1,58 @@
-import { createContext, useContext, ReactNode, useEffect, useState } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useToast } from "./use-toast";
+import { apiRequest, getQueryFn } from "@/lib/queryClient";
+import type { WorkspaceAccess } from "@shared/staffAccess";
 
-type User = {
-  id: number;
-  username: string;
-  role: string;
-};
+type User = WorkspaceAccess & { id: number; username: string };
+type Credentials = { username: string; password: string };
 
 type AuthContextType = {
   user: User | null;
   isLoading: boolean;
-  login: (data: any) => Promise<void>;
+  error: Error | null;
+  retry: () => void;
+  login: (data: Credentials) => Promise<void>;
   logout: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextType | null>(null);
+const userKey = ["/api/user"] as const;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [user, setUser] = useState<User | null>(null);
-
-  const { data, isLoading } = useQuery({
-    queryKey: ["/api/user"],
-    retry: false,
+  const session = useQuery<User | null>({
+    queryKey: userKey,
+    queryFn: getQueryFn<User | null>({ on401: "returnNull" }),
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: query => query.state.data?.role === "staff" ? 30_000 : false,
   });
 
-  useEffect(() => {
-    if (data && typeof data === "object" && !("message" in data)) {
-      setUser(data as User);
-    } else {
-      setUser(null);
-    }
-  }, [data]);
+  const resetSession = (user: User | null) => {
+    queryClient.removeQueries({ predicate: query => query.queryKey[0] !== userKey[0] });
+    queryClient.getMutationCache().clear();
+    queryClient.setQueryData(userKey, user);
+  };
 
   const loginMutation = useMutation({
-    mutationFn: async (credentials: any) => {
-      const res = await fetch("/api/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(credentials),
-      });
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.message || "Login failed");
-      }
-      return res.json();
-    },
-    onSuccess: (data) => {
-      setUser(data.user);
-      queryClient.setQueryData(["/api/user"], data.user);
-    },
-    onError: (error: Error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
-    },
+    mutationFn: async (credentials: Credentials): Promise<{ user: User }> =>
+      (await apiRequest("POST", "/api/login", credentials)).json(),
+    onSuccess: data => resetSession(data.user),
   });
-
   const logoutMutation = useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/logout", { method: "POST" });
-      if (!res.ok) throw new Error("Logout failed");
-    },
-    onSuccess: () => {
-      setUser(null);
-      queryClient.setQueryData(["/api/user"], null);
-    },
+    mutationFn: () => apiRequest("POST", "/api/logout"),
+    onSuccess: () => resetSession(null),
   });
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isLoading,
-        login: async (data) => { await loginMutation.mutateAsync(data); },
-        logout: async () => { await logoutMutation.mutateAsync(); },
-      }}
-    >
+    <AuthContext.Provider value={{
+      user: session.data ?? null,
+      isLoading: session.isPending,
+      error: session.data ? null : session.error,
+      retry: () => { void session.refetch(); },
+      login: async data => { await loginMutation.mutateAsync(data); },
+      logout: async () => { await logoutMutation.mutateAsync(); },
+    }}>
       {children}
     </AuthContext.Provider>
   );
@@ -84,6 +60,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (!context) throw new Error("useAuth must be used within an AuthProvider");
+  if (!context) throw new Error("useAuth must be used within AuthProvider");
   return context;
 }

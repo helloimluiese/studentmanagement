@@ -1,27 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@shared/routes";
-import type { StudentProcessed } from "@shared/schema";
 
-export function useGisOverview() {
+export function useGisOverview(enabled = true) {
   return useQuery({
     queryKey: [api.gis.overview.path],
-    refetchInterval: 15000,
-    queryFn: async () => {
-      const res = await fetch(api.gis.overview.path, { credentials: "include" });
+    enabled,
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(api.gis.overview.path, { credentials: "include", signal });
       if (!res.ok) throw new Error("Failed to load GIS overview");
       return api.gis.overview.responses[200].parse(await res.json());
     },
   });
 }
 
-export function useProcessedStudents() {
+export function useProcessedStudents(enabled = true, view: "students" | "scholars" | "map" | "analytics" = "students") {
   return useQuery({
-    queryKey: [api.gis.processedStudents.path],
-    refetchInterval: 15000,
-    queryFn: async () => {
-      const res = await fetch(api.gis.processedStudents.path, { credentials: "include" });
+    queryKey: [api.gis.processedStudents.path, view],
+    enabled,
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(api.gis.processedStudents.path + "?view=" + view, { credentials: "include", signal });
       if (!res.ok) throw new Error("Failed to load processed students");
-      return api.gis.processedStudents.responses[200].parse(await res.json()) as StudentProcessed[];
+      return api.gis.processedStudents.responses[200].parse(await res.json());
     },
   });
 }
@@ -37,11 +40,12 @@ export function useMappingQueue() {
   });
 }
 
-export function useImportLogs() {
+export function useImportLogs(enabled = true) {
   return useQuery({
     queryKey: [api.gis.importLogs.path],
-    queryFn: async () => {
-      const res = await fetch(api.gis.importLogs.path, { credentials: "include" });
+    enabled,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(api.gis.importLogs.path, { credentials: "include", signal });
       if (!res.ok) throw new Error("Failed to load import logs");
       return api.gis.importLogs.responses[200].parse(await res.json());
     },

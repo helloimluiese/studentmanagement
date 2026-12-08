@@ -73,11 +73,17 @@ async function runTypoTests() {
     { province: "Laguna", municipality: "Santa Rosa", barangayName: "De La Paz", latitude: null, longitude: null },
   ];
   assert.equal(resolveScholarBarangay({ barangay: "De La Paz" }, barangaysWithCollision), null);
-  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Santa Rosa" }, barangaysWithCollision)?.key, "santa rosa__de la paz");
+  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Santa Rosa" }, barangaysWithCollision)?.municipality, "Santa Rosa");
   assert.equal(resolveScholarBarangay({ barangay: "De La Pas" }, barangaysWithCollision), null);
   assert.equal(resolveScholarBarangay({ barangay: "De La Pazz", municipality: "City of Santa Rosa" }, barangaysWithCollision)?.municipality, "Santa Rosa");
   assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Pasig" }, barangaysWithCollision), null);
-  console.log("PASS [3/4]: Barangay typo & Filipino phonetic resolution verified (6/6 cases)");
+  assert.equal(resolveScholarBarangay({ barangay: "Langkiwa", municipality: "Langkiwa Binan Laguna" }, barangaysWithCollision)?.barangayName, "Langkiwa");
+  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Dela Paz, Biñan, Laguna", province: "Laguna" }, barangaysWithCollision)?.municipality, "Biñan");
+  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "De La Paz Sta. Rosa Laguna 4026", province: "Laguna" }, barangaysWithCollision)?.municipality, "Santa Rosa");
+  assert.equal(resolveScholarBarangay({ barangay: "Langkiwa", municipality: "Brgy. Langkiwa", province: "Laguna" }, barangaysWithCollision)?.barangayName, "Langkiwa");
+  assert.equal(resolveScholarBarangay({ barangay: "De La Paz", municipality: "Brgy. Dela Paz", province: "Laguna" }, barangaysWithCollision), null);
+  assert.equal(resolveScholarBarangay({ barangay: "Langkiwa", municipality: "Langkiwa Binan Laguna", province: "Cavite" }, barangaysWithCollision), null);
+  console.log("PASS [3/4]: Barangay typos, address parsing, and ambiguous matches verified");
 
   // 4. Program lettering & typo recognition
   assert.equal(getProgramInfo("B.S.I.T. - MWD")?.code, "BSIT MWD");
