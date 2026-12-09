@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Edit, GraduationCap, Layers, Map as MapIcon, MonitorPlay, Palette, XCircle } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Edit, GraduationCap, Layers, Map as MapIcon, MonitorPlay, Palette, SlidersHorizontal, XCircle } from "lucide-react";
 import { useLocation } from "wouter";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { PageSkeleton, PageState } from "@/components/ui/workspace-page";
@@ -473,6 +473,30 @@ export default function Dashboard({ destination }: { destination: Destination })
     setAnalyticsVisibility((current) => ({ ...current, [key]: checked }));
   };
 
+  const isSchoolsMap = mapViewMode === "schools";
+  const schoolFilters = mainTab === "map" && isSchoolsMap && (
+    <ProgramFiltersPanel
+      filters={programFilters}
+      options={programOptions}
+      sort={programSort}
+      onFiltersChange={setProgramFilters}
+      onSortChange={setProgramSort}
+      schoolsList={programSchools.map(school => ({ value: String(school.id), label: school.schoolName }))}
+      selectedSchoolId={selectedMapSchoolId}
+      onSchoolChange={setSelectedMapSchoolId}
+      dropdownContainer={isPresenting ? presentationStageRef.current : undefined}
+    />
+  );
+  const locationsList = (
+    <ProgramSchoolList
+      title={isSchoolsMap ? "Schools" : "Barangays"}
+      schools={sortedProgramSchools}
+      selectedSchoolId={selectedMapSchoolId}
+      onSelectSchool={id => setSelectedMapSchoolId(current => current === id ? null : id)}
+      showDominantProgram={isSchoolsMap && programFilterIsActive(programFilters)}
+    />
+  );
+
   return (
     <div
       className={cn(
@@ -487,7 +511,7 @@ export default function Dashboard({ destination }: { destination: Destination })
               id="gis-presentation-stage"
               ref={presentationStageRef}
               className={cn(
-                "presentation-stage relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-100",
+                "presentation-stage relative isolate flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-100",
                 "transition-opacity duration-300 ease-out motion-reduce:transition-none",
                 isPresenting && "min-h-[100dvh]",
               )}
@@ -496,12 +520,12 @@ export default function Dashboard({ destination }: { destination: Destination })
               <Button
                 variant="secondary"
                 size="icon"
-                className="absolute left-3 top-3 z-[1140] h-9 w-9 rounded-full border border-border/60 bg-card/85 text-foreground shadow-md backdrop-blur-xl hover:bg-muted lg:hidden"
+                className="absolute left-3 top-3 z-[1140] size-11 rounded-xl border border-border/60 bg-card/95 text-foreground shadow-md hover:bg-muted lg:hidden"
                 onClick={() => setMobileSidebarOpen(true)}
-                title="Open menu"
-                aria-label="Open menu"
+                title="Open map filters and stats"
+                aria-label="Open map filters and stats"
               >
-                <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <SlidersHorizontal aria-hidden />
               </Button>
             )}
 
@@ -562,7 +586,11 @@ export default function Dashboard({ destination }: { destination: Destination })
             )}
 
             {mobileSidebarOpen && (
-              <aside
+              <>
+              <button type="button" tabIndex={-1} aria-label="Close map filters and stats"
+                className="absolute inset-0 z-[1150] bg-black/35 lg:hidden"
+                onClick={() => setMobileSidebarOpen(false)} />
+              <aside aria-label="Map filters and stats"
                 className="gis-liquid-glass gis-liquid-glass-map absolute left-0 top-0 z-[1160] flex h-full w-[min(320px,calc(100vw-1rem))] flex-col overflow-y-auto border-r border-border/40 bg-card/95 p-3 shadow-xl lg:hidden gis-custom-scrollbar"
                 data-gis-draw-occlude="left"
               >
@@ -573,9 +601,10 @@ export default function Dashboard({ destination }: { destination: Destination })
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-8 w-8 shrink-0 text-muted-foreground hover:bg-muted/80 hover:text-foreground"
+                    className="size-11 shrink-0 text-muted-foreground hover:bg-muted/80 hover:text-foreground"
                     onClick={() => setMobileSidebarOpen(false)}
                     title="Close sidebar"
+                    aria-label="Close map sidebar"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
                   </Button>
@@ -583,7 +612,8 @@ export default function Dashboard({ destination }: { destination: Destination })
 
                 <MapModeControl mode={mapViewMode} onChange={chooseMapMode} />
 
-                <div className="space-y-2.5">
+                <div className="flex min-h-0 flex-1 flex-col gap-2.5 [&>*]:shrink-0">
+                  {schoolFilters}
                   {selectedCluster && (
                     <SelectedClusterPanel
                       cluster={selectedCluster}
@@ -614,29 +644,10 @@ export default function Dashboard({ destination }: { destination: Destination })
                     <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Last Updated</p>
                     <p className="mt-1 truncate font-mono text-xs text-foreground">{lastUpdatedMs ? new Date(lastUpdatedMs).toLocaleString() : "-"}</p>
                   </div>
-                  {mapViewMode !== "scholars" && (
-                    <ProgramFiltersPanel
-                      filters={programFilters}
-                      options={programOptions}
-                      sort={programSort}
-                      onFiltersChange={setProgramFilters}
-                      onSortChange={setProgramSort}
-                      schoolsList={programSchools.map(s => ({ value: String(s.id), label: s.schoolName }))}
-                      selectedSchoolId={selectedMapSchoolId}
-                      onSchoolChange={setSelectedMapSchoolId}
-                    />
-                  )}
-                  {mapViewMode === "scholars" && (
-                    <ProgramSchoolList 
-                      title="Barangays"
-                      schools={sortedProgramSchools} 
-                      selectedSchoolId={selectedMapSchoolId}
-                      onSelectSchool={(id) => setSelectedMapSchoolId(prev => prev === id ? null : id)}
-                      showDominantProgram={programFilterIsActive(programFilters)}
-                    />
-                  )}
+                  {locationsList}
                 </div>
               </aside>
+              </>
             )}
 
             {!sidebarCollapsed && (
@@ -661,7 +672,8 @@ export default function Dashboard({ destination }: { destination: Destination })
 
               <MapModeControl mode={mapViewMode} onChange={chooseMapMode} />
 
-              <div className="space-y-2.5">
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5 [&>*]:shrink-0">
+                {schoolFilters}
                 {selectedCluster && (
                   <SelectedClusterPanel
                     cluster={selectedCluster}
@@ -693,32 +705,12 @@ export default function Dashboard({ destination }: { destination: Destination })
                   <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Last Updated</p>
                   <p className="mt-1 truncate font-mono text-xs text-foreground">{lastUpdatedMs ? new Date(lastUpdatedMs).toLocaleString() : "—"}</p>
                 </div>
-                {mapViewMode !== "scholars" && (
-                  <ProgramFiltersPanel
-                    filters={programFilters}
-                    options={programOptions}
-                    sort={programSort}
-                    onFiltersChange={setProgramFilters}
-                    onSortChange={setProgramSort}
-                    schoolsList={programSchools.map(s => ({ value: String(s.id), label: s.schoolName }))}
-                    selectedSchoolId={selectedMapSchoolId}
-                    onSchoolChange={setSelectedMapSchoolId}
-                  />
-                )}
-                {mapViewMode === "scholars" && (
-                  <ProgramSchoolList 
-                    title="Barangays"
-                    schools={sortedProgramSchools} 
-                    selectedSchoolId={selectedMapSchoolId}
-                    onSelectSchool={(id) => setSelectedMapSchoolId(prev => prev === id ? null : id)}
-                    showDominantProgram={programFilterIsActive(programFilters)}
-                  />
-                )}
+                {locationsList}
               </div>
             </aside>
             )}
 
-            <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
+            <div className="relative isolate flex h-full min-h-0 min-w-0 flex-1 flex-col">
               {sidebarCollapsed && (
                 <Button
                   variant="secondary"
@@ -1048,6 +1040,7 @@ function ProgramFiltersPanel({
   schoolsList,
   selectedSchoolId,
   onSchoolChange,
+  dropdownContainer,
 }: {
   filters: ProgramFilters;
   options: ReturnType<typeof getProgramOptions>;
@@ -1057,6 +1050,7 @@ function ProgramFiltersPanel({
   schoolsList: { value: string; label: string }[];
   selectedSchoolId: number | null;
   onSchoolChange: (id: number | null) => void;
+  dropdownContainer?: HTMLElement | null;
 }) {
   const active = programFilterIsActive(filters) || selectedSchoolId !== null;
   const updateFilter = (key: keyof ProgramFilters, value: string) => {
@@ -1072,8 +1066,7 @@ function ProgramFiltersPanel({
     <div className="rounded-xl border border-border/50 bg-card/60 p-3 shadow-sm backdrop-blur-md">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Program Intelligence</p>
-          <p className="text-xs font-semibold text-foreground">{active ? "Filtered map view" : "All programs"}</p>
+          <p className="text-sm font-semibold text-foreground">School filters</p>
         </div>
         {active && (
           <Button
@@ -1091,6 +1084,7 @@ function ProgramFiltersPanel({
       </div>
       <div className="space-y-2">
         <SidebarSelect
+          container={dropdownContainer}
           label="College"
           value={filters.college}
           onValueChange={(value) => updateFilter("college", value)}
@@ -1098,6 +1092,7 @@ function ProgramFiltersPanel({
           allLabel="All Colleges"
         />
         <SidebarSelect
+          container={dropdownContainer}
           label="Program"
           value={filters.program}
           onValueChange={(value) => updateFilter("program", value)}
@@ -1105,6 +1100,7 @@ function ProgramFiltersPanel({
           allLabel="All Programs"
         />
         <SidebarSelect
+          container={dropdownContainer}
           label="Track"
           value={filters.track}
           onValueChange={(value) => updateFilter("track", value)}
@@ -1112,6 +1108,7 @@ function ProgramFiltersPanel({
           allLabel="All Tracks"
         />
         <SidebarSelect
+          container={dropdownContainer}
           label="School"
           value={selectedSchoolId ? String(selectedSchoolId) : ALL_PROGRAM_FILTER}
           onValueChange={(value) => {
@@ -1124,6 +1121,7 @@ function ProgramFiltersPanel({
           allLabel="All Schools"
         />
         <SidebarSelect
+          container={dropdownContainer}
           label="Sort"
           value={sort}
           onValueChange={onSortChange}
@@ -1142,25 +1140,28 @@ function ProgramFiltersPanel({
 
 function SidebarSelect({
   allLabel,
+  container,
   items,
   label,
   onValueChange,
   value,
 }: {
   allLabel?: string;
+  container?: HTMLElement | null;
   items: Array<{ value: string; label: string }>;
   label: string;
   onValueChange: (value: string) => void;
   value: string;
 }) {
+  const triggerId = useId();
   return (
     <div className="space-y-1">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{label}</p>
+      <Label htmlFor={triggerId} className="block text-xs text-muted-foreground">{label}</Label>
       <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger className="h-8 rounded-md border-border/60 bg-muted/40 text-xs text-foreground shadow-sm hover:bg-muted/70">
+        <SelectTrigger id={triggerId} className="h-11 min-w-0 border-border/60 bg-background text-sm shadow-sm lg:h-9">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent container={container} collisionPadding={8} className={cn("w-[var(--radix-select-trigger-width)]", container && "z-[10000]")}>
           {allLabel && <SelectItem value={ALL_PROGRAM_FILTER}>{allLabel}</SelectItem>}
           {items.map((item) => (
             <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
@@ -1185,21 +1186,23 @@ function ProgramSchoolList({
   showDominantProgram?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-border/50 bg-card/60 p-3 shadow-sm backdrop-blur-md flex flex-col min-h-0 shrink">
+    <div className="flex min-h-40 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-card/60 p-3 shadow-sm backdrop-blur-md">
       <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{title}</p>
-      <div className="max-h-[310px] space-y-1.5 overflow-y-auto pr-1 gis-custom-scrollbar">
+      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1 gis-custom-scrollbar">
         {schools.length === 0 ? (
-          <p className="rounded-md border border-border/40 bg-muted/20 px-2 py-3 text-center text-xs text-muted-foreground shadow-sm">No schools match the active filters.</p>
+          <p className="rounded-md border border-border/40 bg-muted/20 px-2 py-3 text-center text-xs text-muted-foreground shadow-sm">No {title.toLowerCase()} match the active filters.</p>
         ) : (
           schools.slice(0, 80).map((school) => {
             const isSelected = selectedSchoolId === school.id;
             return (
-              <div 
-                key={school.id} 
+              <button
+                type="button"
+                key={school.id}
+                aria-pressed={isSelected}
                 onClick={() => onSelectSchool?.(school.id)}
-                className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 shadow-sm transition-all cursor-pointer ${
-                  isSelected 
-                    ? "border-primary/60 bg-primary/15 text-primary shadow-primary/10 scale-[1.01]" 
+                className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                  isSelected
+                    ? "border-primary/60 bg-primary/15 text-primary"
                     : "border-border/40 bg-card/80 hover:bg-muted/50 text-foreground"
                 }`}
               >
@@ -1207,18 +1210,18 @@ function ProgramSchoolList({
                   className="h-2.5 w-2.5 shrink-0 rounded-full shadow-xs"
                   style={{ backgroundColor: school.dominantProgram?.color || "#cbd5e1" }}
                 />
-                <div className="min-w-0 flex-1">
-                  <p className={`truncate text-xs font-semibold ${isSelected ? "text-primary font-bold" : "text-foreground"}`}>{school.schoolName}</p>
-                  <p className="truncate text-[10px] text-muted-foreground">
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-xs font-semibold ${isSelected ? "text-primary" : "text-foreground"}`}>{school.schoolName}</span>
+                  <span className="block truncate text-[10px] text-muted-foreground">
                     {school.municipality || school.province || "—"}
                     {showDominantProgram && school.dominantProgram?.code ? ` · ${school.dominantProgram.code}` : ""}
-                  </p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <p className={`text-xs font-black font-mono ${isSelected ? "text-primary" : "text-foreground"}`}>{school.filteredStudentCount.toLocaleString()}</p>
-                  <p className="text-[10px] text-muted-foreground">of {school.totalStudentCount.toLocaleString()}</p>
-                </div>
-              </div>
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className={`block text-xs font-black font-mono ${isSelected ? "text-primary" : "text-foreground"}`}>{school.filteredStudentCount.toLocaleString()}</span>
+                  <span className="block text-[10px] text-muted-foreground">of {school.totalStudentCount.toLocaleString()}</span>
+                </span>
+              </button>
             );
           })
         )}

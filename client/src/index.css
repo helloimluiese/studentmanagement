@@ -1024,7 +1024,7 @@
 }
 .workspace-sidebar-collapsed { width: 4.25rem; }
 .workspace-mobile-header {
-  @apply z-20 flex shrink-0 items-center gap-2 rounded-xl border px-2.5 py-2 md:hidden;
+  @apply flex shrink-0 items-center gap-1 rounded-xl border p-1 md:hidden;
 }
 .workspace-sidebar, .workspace-mobile-header, .workspace-page-links {
   background-color: hsl(var(--card));
