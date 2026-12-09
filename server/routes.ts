@@ -74,6 +74,7 @@ import { RegistryAliasError, verifyRegistryAlias } from "./locationAliases";
 import { staffPages, canAccessStaffPage } from "@shared/staffAccess";
 import { isBarangayScholar } from "@shared/scholarBarangayResolver";
 import { reconcileStudents } from "@shared/studentIdentity";
+import { ACCOUNT_PASSWORD_MIN_LENGTH } from "@shared/constants";
 
 const learnedAliasSchema = z.object({
   aliasName: z.string().trim().min(1).max(255),
@@ -146,16 +147,19 @@ function parsePositiveIntId(raw: string | string[] | undefined): number | null {
 
 const staffPageSettings = z.array(z.enum([staffPages[0], ...staffPages.slice(1)])).max(staffPages.length)
   .transform(pages => [...new Set(pages)]).nullable().optional();
+const accountPasswordSchema = z.string()
+  .min(ACCOUNT_PASSWORD_MIN_LENGTH, `Password must be at least ${ACCOUNT_PASSWORD_MIN_LENGTH} characters`)
+  .max(256);
 const createUserBodySchema = z.object({
   username: z.string().trim().min(3, "Username must be at least 3 characters").max(64).regex(/^[a-zA-Z0-9._-]+$/, "Username may only contain letters, numbers, dots, underscores, and hyphens"),
-  password: z.string().min(8, "Password must be at least 8 characters").max(256),
+  password: accountPasswordSchema,
   role: z.enum(["admin", "staff", "user"]).default("staff"),
   isActive: z.boolean().optional().default(true),
   staffPages: staffPageSettings,
 });
 
 const updateUserBodySchema = z.object({
-  password: z.string().min(8, "Password must be at least 8 characters").max(256).optional(),
+  password: accountPasswordSchema.optional(),
   role: z.enum(["admin", "staff", "user"]).optional(),
   isActive: z.boolean().optional(),
   staffPages: staffPageSettings,

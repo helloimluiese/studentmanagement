@@ -4,6 +4,7 @@ import { getDb } from "./db";
 import { users } from "@shared/schema";
 import { hashPassword } from "./auth";
 import { eq } from "drizzle-orm";
+import { ACCOUNT_PASSWORD_MIN_LENGTH } from "@shared/constants";
 
 async function seedAdmin() {
   const env = validateEnv();
@@ -12,7 +13,7 @@ async function seedAdmin() {
 
   if (!password) {
     throw new Error(
-      "ADMIN_SEED_PASSWORD must be set in your .env file (minimum 8 characters) before running seedAdmin.",
+      `ADMIN_SEED_PASSWORD must be set in your .env file (minimum ${ACCOUNT_PASSWORD_MIN_LENGTH} characters) before running seedAdmin.`,
     );
   }
 

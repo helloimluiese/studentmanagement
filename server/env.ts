@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { z } from "zod";
+import { ACCOUNT_PASSWORD_MIN_LENGTH } from "../shared/constants";
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
@@ -14,7 +15,7 @@ const envSchema = z.object({
     .optional()
     .transform((v) => v === "true"),
   ADMIN_SEED_USERNAME: z.string().min(3).max(64).default("admin"),
-  ADMIN_SEED_PASSWORD: z.string().min(8).optional(),
+  ADMIN_SEED_PASSWORD: z.string().min(ACCOUNT_PASSWORD_MIN_LENGTH).optional(),
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
   MYSQL_POOL_LIMIT: z.coerce.number().int().min(2).max(200).default(20),
   MYSQL_QUEUE_LIMIT: z.coerce.number().int().min(0).max(5000).default(0),

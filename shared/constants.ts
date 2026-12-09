@@ -1,3 +1,5 @@
+export const ACCOUNT_PASSWORD_MIN_LENGTH = 3;
+
 export const GEO_BOUNDS = {
   LAGUNA: {
     minLat: 13.78,
