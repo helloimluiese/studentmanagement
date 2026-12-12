@@ -966,6 +966,17 @@
   touch-action: none;
 }
 
+.draw-tool-active[data-annotation-phase="text"] .leaflet-container {
+  cursor: text;
+}
+
+.leaflet-drawing-surface,
+.leaflet-drawing-surface canvas {
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+}
+
 .drawing-mode .leaflet-container {
   -webkit-touch-callout: none;
 }

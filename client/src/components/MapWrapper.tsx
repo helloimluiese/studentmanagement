@@ -296,8 +296,10 @@ function getGridSize(zoom: number) {
 
 function MapSizeController({
   schools,
+  suspendAutoFit,
 }: {
   schools: MappedSchool[];
+  suspendAutoFit: boolean;
 }) {
   const map = useMap();
   const lastFitSignature = useRef("");
@@ -334,6 +336,7 @@ function MapSizeController({
 
     if (signature === lastFitSignature.current) return;
     lastFitSignature.current = signature;
+    if (suspendAutoFit) return;
 
     const timer = window.setTimeout(() => {
       map.invalidateSize({ animate: false, pan: false });
@@ -353,7 +356,7 @@ function MapSizeController({
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [schools, map]);
+  }, [schools, map, suspendAutoFit]);
 
   return null;
 }
@@ -696,7 +699,7 @@ export default function MapWrapper({
   const [zoom, setZoom] = useState(11);
   const [currentBounds, setCurrentBounds] = useState<L.LatLngBounds | null>(null);
   const [isDrawingEnabled, setIsDrawingEnabled] = usePersistentState("trimex-gis-map:draw-toolbar-open-v2", false);
-  const drawing = useDrawing();
+  const drawing = useDrawing(isDrawingEnabled ? "free" : null);
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
 
   const customizationTitleId = useId();
@@ -747,7 +750,7 @@ export default function MapWrapper({
   const showMunicipalityLayer = !isCleanTopographic && uiMapSettings.overlays && (uiMapSettings.barangayLabels || uiMapSettings.cityLabels);
 
   const annotationLayerActive = Boolean(leafletMap) && drawSettings.showDrawings;
-  const annotationInteractionEnabled = annotationLayerActive && isDrawingEnabled;
+  const annotationInteractionEnabled = annotationLayerActive && drawSettings.annotationVisibility && isDrawingEnabled;
 
   const annotationPhase = useMemo(
     () =>
@@ -765,11 +768,9 @@ export default function MapWrapper({
 
   const setDrawingEnabled = useCallback((enabled: boolean) => {
     setIsDrawingEnabled(enabled);
-    if (!enabled) {
-      drawing.cancelCurrentStroke();
-      drawing.setMode(null);
-      drawing.setSelectedAnnotationId(null);
-    }
+    drawing.cancelCurrentStroke();
+    drawing.setMode(enabled ? "free" : null);
+    drawing.setSelectedAnnotationId(null);
   }, [drawing, setIsDrawingEnabled]);
 
   const handleDeleteSelected = useCallback(() => {
@@ -830,9 +831,10 @@ export default function MapWrapper({
       className={cn(
         "relative h-full w-full overflow-hidden bg-[#f8fafc]",
         isDrawingEnabled && "drawing-mode",
-        drawing.mode && "draw-tool-active",
+        annotationInteractionEnabled && drawing.mode && "draw-tool-active",
         isPresenting && "presenting-map",
       )}
+      data-annotation-phase={annotationPhase}
     >
       <MapContainer
         center={LAGUNA_CENTER}
@@ -846,7 +848,7 @@ export default function MapWrapper({
         zoomSnap={1}
         zoomDelta={1}
         wheelPxPerZoomLevel={120}
-        touchZoom="center"
+        touchZoom
         inertia={true}
         inertiaDeceleration={3000}
         inertiaMaxSpeed={1500}
@@ -872,7 +874,7 @@ export default function MapWrapper({
         />
         <ZoomControl position="bottomright" />
         <MapInstanceBridge onReady={handleMapReady} />
-        <MapSizeController schools={plottedSchools} />
+        <MapSizeController schools={plottedSchools} suspendAutoFit={annotationInteractionEnabled} />
         <ZoomWatcher onZoomChange={handleZoomChange} />
         <ViewportWatcher onBoundsChange={setCurrentBounds} />
         <TourHandler isTouring={isTouring} schools={plottedSchools} />
@@ -915,9 +917,7 @@ export default function MapWrapper({
         drawing={drawing}
         layerActive={annotationLayerActive}
         interactionEnabled={annotationInteractionEnabled}
-        interactionPhase={annotationPhase}
         showStrokeAnnotations={drawSettings.annotationVisibility}
-        interactionCoarse={interactionProfile.isCoarsePointer}
         map={leafletMap}
       />
 
@@ -933,7 +933,7 @@ export default function MapWrapper({
         onUpdateStyle={drawing.updateLabelStyle}
         onDelete={drawing.deleteObject}
         onMovePoint={drawing.moveLabelToLatLng}
-        interactive={annotationInteractionEnabled}
+        interactive={annotationInteractionEnabled && drawing.mode === null}
       />
 
       {uiMapSettings.programLegend && programAnalytics && programAnalytics.totalStudents > 0 && (
@@ -945,9 +945,9 @@ export default function MapWrapper({
         />
       )}
 
-      <div className="absolute right-4 top-4 z-[9999] flex flex-col items-end gap-2" data-gis-draw-occlude="right">
+      <div className="pointer-events-none absolute right-4 top-4 z-[9999] flex flex-col items-end gap-2" data-gis-draw-occlude="right">
         <div className={cn(
-          "gis-map-controls flex items-center gap-1",
+          "gis-map-controls pointer-events-auto flex items-center gap-1",
           mapControlsOpen && "gis-liquid-glass rounded-full border border-border/60 bg-card/95 p-1.5 text-card-foreground shadow-xl",
         )}>
           <div id={mapControlsId} hidden={!mapControlsOpen}>
@@ -1214,11 +1214,8 @@ export default function MapWrapper({
                 onClear={handleClear}
                 onDeleteSelected={handleDeleteSelected}
                 hasSelection={Boolean(drawing.selectedAnnotationId)}
-                onDeselectTool={() => {
-                  drawing.cancelCurrentStroke();
-                  drawing.setMode(null);
-                  drawing.setSelectedAnnotationId(null);
-                }}
+                onExit={() => setDrawingEnabled(false)}
+                exitDisabled={drawSettings.lockDrawingMode}
                 isStylusMode={drawing.isStylusMode}
                 onStylusModeChange={drawing.setIsStylusMode}
               />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type DrawingHistory,
   type DrawingLabelStyle,
@@ -8,7 +8,6 @@ import {
   type DrawingRenderOptions,
   findObjectAtPoint,
   generateId,
-  redrawAll,
 } from '@/lib/drawingUtils';
 
 export interface UseDrawingReturn {
@@ -21,7 +20,7 @@ export interface UseDrawingReturn {
   opacity: number;
   setOpacity: (opacity: number) => void;
   objects: DrawingObject[];
-  currentDrawing: DrawingObject | null;
+  getCurrentDrawing: () => DrawingObject | null;
   selectedAnnotationId: string | null;
   setSelectedAnnotationId: (id: string | null) => void;
   updateLabelText: (id: string, text: string) => void;
@@ -45,7 +44,6 @@ export interface UseDrawingReturn {
   addObject: (obj: DrawingObject) => void;
   deleteObject: (id: string) => void;
   clear: () => void;
-  redraw: (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, options?: DrawingRenderOptions) => void;
   getObjectAt: (point: DrawingPoint, options?: DrawingRenderOptions) => DrawingObject | null;
   isStylusMode: boolean;
   setIsStylusMode: (mode: boolean) => void;
@@ -163,7 +161,7 @@ function loadDrawingObjects(): DrawingObject[] {
 
 function loadDrawingSettings() {
   if (typeof window === 'undefined') {
-    return { color: DEFAULT_COLOR, width: DEFAULT_WIDTH, opacity: DEFAULT_OPACITY, isStylusMode: true };
+    return { color: DEFAULT_COLOR, width: DEFAULT_WIDTH, opacity: DEFAULT_OPACITY, isStylusMode: false };
   }
 
   try {
@@ -171,40 +169,43 @@ function loadDrawingSettings() {
       color: string;
       width: number;
       opacity: number;
-      isStylusMode: boolean;
+      pencilMode: boolean;
     }>;
 
     return {
       color: typeof stored.color === 'string' && stored.color.toLowerCase() !== '#ffffff' ? stored.color : DEFAULT_COLOR,
       width: typeof stored.width === 'number' ? stored.width : DEFAULT_WIDTH,
       opacity: typeof stored.opacity === 'number' ? Math.min(1, Math.max(0.1, stored.opacity)) : DEFAULT_OPACITY,
-      isStylusMode: stored.isStylusMode ?? true,
+      isStylusMode: stored.pencilMode === true,
     };
   } catch {
-    return { color: DEFAULT_COLOR, width: DEFAULT_WIDTH, opacity: DEFAULT_OPACITY, isStylusMode: true };
+    return { color: DEFAULT_COLOR, width: DEFAULT_WIDTH, opacity: DEFAULT_OPACITY, isStylusMode: false };
   }
 }
 
-export const useDrawing = (): UseDrawingReturn => {
-  const [mode, setMode] = useState<DrawingMode>(null);
+export const useDrawing = (initialMode: DrawingMode = null): UseDrawingReturn => {
+  const [mode, setMode] = useState(initialMode);
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
-  const initialSettingsRef = useRef(loadDrawingSettings());
-  const [color, setColor] = useState(initialSettingsRef.current.color);
-  const [width, setWidth] = useState(initialSettingsRef.current.width);
-  const [opacity, setOpacity] = useState(initialSettingsRef.current.opacity);
-  const [isStylusMode, setIsStylusMode] = useState(initialSettingsRef.current.isStylusMode);
+  const [initialSettings] = useState(loadDrawingSettings);
+  const [color, setColor] = useState(initialSettings.color);
+  const [width, setWidth] = useState(initialSettings.width);
+  const [opacity, setOpacity] = useState(initialSettings.opacity);
+  const [isStylusMode, setIsStylusMode] = useState(initialSettings.isStylusMode);
 
-  const initialObjectsRef = useRef<DrawingObject[]>(loadDrawingObjects());
-  const historyRef = useRef<DrawingHistory>({
-    objects: initialObjectsRef.current,
-    currentIndex: initialObjectsRef.current.length - 1,
-  });
+  const historyRef = useRef<DrawingHistory>(null!);
+  if (!historyRef.current) {
+    const objects = loadDrawingObjects();
+    historyRef.current = { objects, currentIndex: objects.length - 1 };
+  }
   const currentDrawingRef = useRef<DrawingObject | null>(null);
 
-  const [, setRefresh] = useState(0);
+  const [revision, setRefresh] = useState(0);
   const refresh = () => setRefresh((value) => value + 1);
 
-  const objects = historyRef.current.objects.slice(0, historyRef.current.currentIndex + 1);
+  const objects = useMemo(
+    () => historyRef.current.objects.slice(0, historyRef.current.currentIndex + 1),
+    [revision],
+  );
   const canUndo = historyRef.current.currentIndex > -1;
   const canRedo = historyRef.current.currentIndex < historyRef.current.objects.length - 1;
 
@@ -258,36 +259,17 @@ export const useDrawing = (): UseDrawingReturn => {
       return;
     }
 
-    historyRef.current.objects = historyRef.current.objects.slice(0, historyRef.current.currentIndex + 1);
-    let committedId: string | null = null;
-
-    if ((current.type === 'free' || current.type === 'highlight') && current.points.length > 1) {
-      historyRef.current.objects.push(current);
-      committedId = current.id;
-    } else if (current.type === 'eraser' && current.points.length >= 1) {
-      historyRef.current.objects.push(current);
-    } else if (current.type !== 'free' && current.type !== 'highlight' && current.type !== 'eraser') {
-      const needsTwoAnchors =
-        current.type === 'line' ||
-        current.type === 'arrow' ||
-        current.type === 'rectangle' ||
-        current.type === 'circle';
-      if (!needsTwoAnchors || current.points.length >= 2) {
-        historyRef.current.objects.push(current);
-        committedId = current.id;
-      }
-    }
-
-    historyRef.current.currentIndex = historyRef.current.objects.length - 1;
-    setSelectedAnnotationId(committedId);
     currentDrawingRef.current = null;
+    if (isTwoAnchorDrawingMode(current.type) && current.points.length < 2) return;
+    historyRef.current.objects = historyRef.current.objects.slice(0, historyRef.current.currentIndex + 1);
+    historyRef.current.objects.push(current);
+    historyRef.current.currentIndex = historyRef.current.objects.length - 1;
+    setSelectedAnnotationId(current.type === 'eraser' ? null : current.id);
     refresh();
   }, []);
 
   const cancelCurrentStroke = useCallback(() => {
-    if (!currentDrawingRef.current) return;
     currentDrawingRef.current = null;
-    refresh();
   }, []);
 
   const addObject = useCallback((object: DrawingObject) => {
@@ -392,17 +374,7 @@ export const useDrawing = (): UseDrawingReturn => {
     refresh();
   }, []);
 
-  const redraw = useCallback((
-    ctx: CanvasRenderingContext2D,
-    canvas: HTMLCanvasElement,
-    options?: DrawingRenderOptions,
-  ) => {
-    redrawAll(ctx, canvas, objects, true, options);
-
-    if (currentDrawingRef.current && currentDrawingRef.current.points.length > 0) {
-      redrawAll(ctx, canvas, [currentDrawingRef.current], false, options);
-    }
-  }, [objects]);
+  const getCurrentDrawing = useCallback(() => currentDrawingRef.current, []);
 
   const getObjectAt = useCallback((point: DrawingPoint, options?: DrawingRenderOptions) =>
     findObjectAtPoint(objects, point, options), [objects]);
@@ -414,7 +386,7 @@ export const useDrawing = (): UseDrawingReturn => {
       color,
       width,
       opacity,
-      isStylusMode,
+      pencilMode: isStylusMode,
     }));
   }, [color, width, opacity, isStylusMode]);
 
@@ -434,7 +406,7 @@ export const useDrawing = (): UseDrawingReturn => {
     opacity,
     setOpacity,
     objects,
-    currentDrawing: currentDrawingRef.current,
+    getCurrentDrawing,
     selectedAnnotationId,
     setSelectedAnnotationId,
     updateLabelText,
@@ -457,7 +429,6 @@ export const useDrawing = (): UseDrawingReturn => {
     addObject,
     deleteObject,
     clear,
-    redraw,
     getObjectAt,
     isStylusMode,
     setIsStylusMode,

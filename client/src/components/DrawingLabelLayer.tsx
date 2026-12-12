@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import L from "leaflet";
 import { AlignCenter, AlignLeft, AlignRight, Bold, Check, Italic, List, ListOrdered, X } from "lucide-react";
 import type { DrawingLabelAlign, DrawingLabelStyle, DrawingObject } from "@/lib/drawingUtils";
-import { domPointerEventToMapContainerPoint } from "@/lib/leafletAnnotationCoordinates";
+import { domPointerEventToMapContainerPoint, getAnnotationPixelOrigin } from "@/lib/leafletAnnotationCoordinates";
 import { setLeafletDrawGestureSuppression } from "@/lib/leafletDrawGestureSuppression";
 import { cn } from "@/lib/utils";
 import {
@@ -103,7 +103,6 @@ export function DrawingLabelLayer({
   onMovePoint,
   interactive,
 }: DrawingLabelLayerProps) {
-  const [tick, setTick] = useState(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState<{ left: number; top: number; width: number | string; height: number | string }>({
     left: 0,
@@ -112,23 +111,14 @@ export function DrawingLabelLayer({
     height: "100%",
   });
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [zoomTransitioning, setZoomTransitioning] = useState(false);
   const lastTapRef = useRef<{ id: string; at: number } | null>(null);
   const autoEditedLabelRef = useRef<string | null>(null);
   const zoomAnimationRef = useRef<{ center: L.LatLng; zoom: number } | null>(null);
-  const tickRafRef = useRef<number | null>(null);
+  const noteElementsRef = useRef(new Map<string, HTMLDivElement>());
   const activeInteractionRef = useRef<ActiveLabelInteraction | null>(null);
   const lastValidPositionsRef = useRef<Map<string, OverlayPoint>>(new Map());
   const editingIdRef = useRef<string | null>(null);
   editingIdRef.current = editingId;
-
-  const bump = useCallback(() => {
-    if (tickRafRef.current != null) return;
-    tickRafRef.current = window.requestAnimationFrame(() => {
-      tickRafRef.current = null;
-      setTick((t) => t + 1);
-    });
-  }, []);
 
   const syncClipFrame = useCallback(() => {
     if (!map || !visible) return;
@@ -158,20 +148,9 @@ export function DrawingLabelLayer({
   }, [map, visible]);
 
   useEffect(() => () => {
-    if (tickRafRef.current != null) {
-      window.cancelAnimationFrame(tickRafRef.current);
-      tickRafRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => () => {
     activeInteractionRef.current = null;
-    setLeafletDrawGestureSuppression(map, false);
-  }, [map]);
-
-  useEffect(() => {
-    bump();
-  }, [labels, map, visible, bump]);
+    setLeafletDrawGestureSuppression(map, "note", false);
+  }, [map, interactive]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -188,45 +167,11 @@ export function DrawingLabelLayer({
 
   useLayoutEffect(() => {
     syncClipFrame();
-  }, [syncClipFrame]);
+  }, [labels.length, syncClipFrame]);
 
-  useEffect(() => {
-    if (!map || !visible) return undefined;
-
-    const sync = () => {
-      if (zoomAnimationRef.current) return;
-      bump();
-    };
-    const onZoomAnim = (event: L.ZoomAnimEvent) => {
-      zoomAnimationRef.current = { center: event.center, zoom: event.zoom };
-      setZoomTransitioning(true);
-      bump();
-    };
-    const onZoomSettled = () => {
-      zoomAnimationRef.current = null;
-      setZoomTransitioning(false);
-      bump();
-    };
-    map.on("move", sync);
-    map.on("moveend", sync);
-    map.on("zoom", sync);
-    map.on("zoomanim", onZoomAnim);
-    map.on("zoomend", onZoomSettled);
-    map.on("resize", sync);
-    map.on("viewreset", onZoomSettled);
-
-    return () => {
-      map.off("move", sync);
-      map.off("moveend", sync);
-      map.off("zoom", sync);
-      map.off("zoomanim", onZoomAnim);
-      map.off("zoomend", onZoomSettled);
-      map.off("resize", sync);
-      map.off("viewreset", onZoomSettled);
-      zoomAnimationRef.current = null;
-      setZoomTransitioning(false);
-    };
-  }, [map, visible, bump]);
+  useLayoutEffect(() => () => {
+    zoomAnimationRef.current = null;
+  }, [map, visible]);
 
   useEffect(() => {
     if (!map || !visible) return undefined;
@@ -245,7 +190,6 @@ export function DrawingLabelLayer({
     const syncFromLayoutResize = () => {
       if (shouldIgnoreKeyboardViewportResize()) return;
       syncClipFrame();
-      bump();
     };
 
     const ro = new ResizeObserver(syncFromLayoutResize);
@@ -265,7 +209,7 @@ export function DrawingLabelLayer({
       document.removeEventListener("fullscreenchange", syncFromLayoutResize);
       document.removeEventListener("webkitfullscreenchange", syncFromLayoutResize as EventListener);
     };
-  }, [map, visible, bump, syncClipFrame]);
+  }, [map, visible, syncClipFrame]);
 
   const getOverlayInset = useCallback(() => {
     if (!map) return { x: 0, y: 0 };
@@ -278,17 +222,49 @@ export function DrawingLabelLayer({
     if (!map) return L.point(0, 0);
 
     const anim = zoomAnimationRef.current;
-    const animatedProjector = map as L.Map & {
-      _getNewPixelOrigin?: (center: L.LatLng, zoom: number) => L.Point;
-    };
-
-    if (anim && typeof animatedProjector._getNewPixelOrigin === "function") {
-      const pixelOrigin = animatedProjector._getNewPixelOrigin(anim.center, anim.zoom);
-      return map.project(latLng, anim.zoom).subtract(pixelOrigin);
-    }
-
-    return map.latLngToContainerPoint(latLng);
+    const zoom = anim?.zoom ?? map.getZoom();
+    const origin = anim ? getAnnotationPixelOrigin(map, anim.center, zoom) : map.getPixelOrigin();
+    return map.layerPointToContainerPoint(map.project(latLng, zoom).subtract(origin));
   }, [map]);
+
+  useLayoutEffect(() => {
+    if (!map || !visible || labels.length === 0) return;
+    const syncPositions = () => {
+      const inset = getOverlayInset();
+      for (const label of labels) {
+        const anchor = label.points[0]?.latLng;
+        const element = noteElementsRef.current.get(label.id);
+        if (!element || !isValidLatLng(anchor) || activeInteractionRef.current?.id === label.id) continue;
+        const point = projectLatLngToContainerPoint(L.latLng(anchor.lat, anchor.lng));
+        const position = { x: point.x - inset.x, y: point.y - inset.y };
+        lastValidPositionsRef.current.set(label.id, position);
+        element.style.transition = zoomAnimationRef.current
+          ? "transform 250ms cubic-bezier(0,0,0.25,1)"
+          : "";
+        element.style.transform = `translate3d(${position.x}px, ${position.y}px, 0)`;
+      }
+    };
+    const onMove = () => {
+      if (!zoomAnimationRef.current) syncPositions();
+    };
+    const onZoomAnim = ({ center, zoom }: L.ZoomAnimEvent) => {
+      zoomAnimationRef.current = { center, zoom };
+      syncPositions();
+    };
+    const onZoomEnd = () => {
+      zoomAnimationRef.current = null;
+      syncPositions();
+    };
+    syncPositions();
+    map.on("move resize", onMove);
+    map.on("zoomanim", onZoomAnim);
+    map.on("zoomend viewreset", onZoomEnd);
+    return () => {
+      map.off("move resize", onMove);
+      map.off("zoomanim", onZoomAnim);
+      map.off("zoomend viewreset", onZoomEnd);
+    };
+  }, [frame, getOverlayInset, labels, map, projectLatLngToContainerPoint, visible]);
 
   const positions = useMemo(() => {
     if (!map || !visible) return new Map<string, { x: number; y: number }>();
@@ -317,7 +293,7 @@ export function DrawingLabelLayer({
       if (!seen.has(id)) lastValidPositionsRef.current.delete(id);
     }
     return next;
-  }, [labels, map, visible, tick, getOverlayInset, projectLatLngToContainerPoint]);
+  }, [labels, map, visible, getOverlayInset, projectLatLngToContainerPoint]);
 
   if (!map || !visible || labels.length === 0) return null;
 
@@ -335,11 +311,6 @@ export function DrawingLabelLayer({
     const inset = getOverlayInset();
     const point = { x: cp.x - inset.x, y: cp.y - inset.y };
     return isFiniteCoordinate(point.x) && isFiniteCoordinate(point.y) ? point : null;
-  };
-
-  const getEffectiveZoom = () => {
-    const zoom = zoomAnimationRef.current?.zoom ?? map.getZoom();
-    return isFiniteCoordinate(zoom) ? zoom : undefined;
   };
 
   const getStickyNoteScale = (referenceZoom: number | undefined) => {
@@ -400,14 +371,15 @@ export function DrawingLabelLayer({
     const pointerId = "nativeEvent" in event ? event.nativeEvent.pointerId : event.pointerId;
     if (!active || active.pointerId !== pointerId) return;
 
+    activeInteractionRef.current = null;
     try {
       active.target.releasePointerCapture(pointerId);
     } catch {}
 
-    setLeafletDrawGestureSuppression(map, false);
+    setLeafletDrawGestureSuppression(map, "note", false);
 
     if (active.kind === "move") {
-      if (!active.moved) {
+      if (commit && !active.moved) {
         onSelect(active.id);
       } else if (commit && isValidLatLng(active.lastLatLng)) {
         onMovePoint(active.id, active.lastLatLng.lat, active.lastLatLng.lng, { refresh: true });
@@ -419,7 +391,6 @@ export function DrawingLabelLayer({
       }
     }
 
-    activeInteractionRef.current = null;
   };
 
   const updateMoveInteraction = (event: ReactPointerEvent) => {
@@ -443,7 +414,7 @@ export function DrawingLabelLayer({
 
     active.moved = true;
     if (!active.mapSuppressed) {
-      setLeafletDrawGestureSuppression(map, true);
+      setLeafletDrawGestureSuppression(map, "note", true);
       active.mapSuppressed = true;
     }
     active.lastLatLng = latLng;
@@ -451,7 +422,6 @@ export function DrawingLabelLayer({
     if (active.shell) {
       active.shell.style.transform = noteTransform(active.currentPosition, active.scale);
     }
-    onMovePoint(active.id, latLng.lat, latLng.lng, { refresh: false });
   };
 
   const updateResizeInteraction = (event: ReactPointerEvent) => {
@@ -597,14 +567,16 @@ export function DrawingLabelLayer({
         return (
           <div
             key={obj.id}
-            className={cn("pointer-events-auto absolute select-none", isSelected && "z-[2]")}
+            ref={(element) => {
+              if (element) noteElementsRef.current.set(obj.id, element);
+              else noteElementsRef.current.delete(obj.id);
+            }}
+            className={cn("absolute select-none", interactive && "pointer-events-auto", isSelected && "z-[2]")}
             style={{
               left: 0,
               top: 0,
               transform: noteTransform(pos, noteScale),
               transformOrigin: "top left",
-              transition: zoomTransitioning ? "transform 250ms cubic-bezier(0, 0, 0.25, 1)" : undefined,
-              willChange: zoomTransitioning || isSelected ? "transform" : undefined,
             }}
           >
             <div
@@ -641,7 +613,7 @@ export function DrawingLabelLayer({
 
                 const target = event.currentTarget as HTMLElement;
                 const startOverlayPoint = eventToOverlayPoint(event);
-                const startPosition = positions.get(obj.id);
+                const startPosition = lastValidPositionsRef.current.get(obj.id);
                 if (!startOverlayPoint || !startPosition) return;
                 const shell = target.parentElement as HTMLElement | null;
 
@@ -671,6 +643,7 @@ export function DrawingLabelLayer({
               onPointerMove={updateMoveInteraction}
               onPointerUp={(event) => finishInteraction(event)}
               onPointerCancel={(event) => finishInteraction(event, false)}
+              onLostPointerCapture={(event) => finishInteraction(event, false)}
               onDoubleClick={(event) => {
                 if (!interactive) return;
                 event.stopPropagation();
@@ -697,7 +670,7 @@ export function DrawingLabelLayer({
                 </button>
               )}
 
-              {isEditing ? (
+              {isEditing && interactive ? (
                 <textarea
                   data-label-control="true"
                   data-sticky-note-editor="true"
@@ -716,12 +689,12 @@ export function DrawingLabelLayer({
                     event.stopPropagation();
                   }}
                   onFocus={() => {
-                    setLeafletDrawGestureSuppression(map, true);
+                    setLeafletDrawGestureSuppression(map, "note", true);
                   }}
                   onChange={(event) => onUpdateText(obj.id, event.target.value)}
                   onBlur={() => {
                     setEditingId(null);
-                    setLeafletDrawGestureSuppression(map, false);
+                    setLeafletDrawGestureSuppression(map, "note", false);
                   }}
                   onKeyDown={(event) => {
                     if (event.key === "Escape") {
@@ -772,7 +745,7 @@ export function DrawingLabelLayer({
                     try {
                       target.setPointerCapture(event.pointerId);
                     } catch {}
-                    setLeafletDrawGestureSuppression(map, true);
+                    setLeafletDrawGestureSuppression(map, "note", true);
 
                     activeInteractionRef.current = {
                       kind: "resize",

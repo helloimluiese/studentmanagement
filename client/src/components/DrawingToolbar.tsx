@@ -37,7 +37,8 @@ interface DrawingToolbarProps {
   onClear: () => void;
   onDeleteSelected: () => void;
   hasSelection: boolean;
-  onDeselectTool: () => void;
+  onExit: () => void;
+  exitDisabled: boolean;
   isStylusMode: boolean;
   onStylusModeChange: (mode: boolean) => void;
 }
@@ -83,7 +84,8 @@ export const DrawingToolbar = memo(function DrawingToolbar({
   onClear,
   onDeleteSelected,
   hasSelection,
-  onDeselectTool,
+  onExit,
+  exitDisabled,
   isStylusMode,
   onStylusModeChange,
 }: DrawingToolbarProps) {
@@ -113,7 +115,7 @@ export const DrawingToolbar = memo(function DrawingToolbar({
         {hoverLabel?.text}
       </div>
 
-      <div className="gis-drawing-toolbar gis-liquid-glass gis-scrollbar-hidden max-h-[min(560px,calc(100dvh-12rem))] overflow-y-auto">
+      <div role="toolbar" aria-label="Map drawing tools" className="gis-drawing-toolbar gis-liquid-glass gis-scrollbar-hidden max-h-[min(560px,calc(100dvh-12rem))] overflow-y-auto">
         <ToolbarSection>
           {toolGroups.flatMap((group) => group.tools).map((tool) => (
             <ToolbarButton
@@ -135,7 +137,7 @@ export const DrawingToolbar = memo(function DrawingToolbar({
           <Popover>
             <ToolbarItemLabel label="Color" onHover={showHoverLabel} onLeave={() => setHoverLabel(null)}>
               <PopoverTrigger asChild>
-                <Button type="button" variant="ghost" size="icon" className="rounded-xl transition hover:scale-[1.04]">
+                <Button type="button" variant="ghost" size="icon" aria-label="Stroke color" className="rounded-xl transition hover:scale-[1.04]">
                   <Palette className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </Button>
               </PopoverTrigger>
@@ -182,7 +184,7 @@ export const DrawingToolbar = memo(function DrawingToolbar({
           <Popover>
             <ToolbarItemLabel label="Stroke width" onHover={showHoverLabel} onLeave={() => setHoverLabel(null)}>
               <PopoverTrigger asChild>
-                <Button type="button" variant="ghost" size="icon" className="rounded-xl transition hover:scale-[1.04]">
+                <Button type="button" variant="ghost" size="icon" aria-label="Stroke width" className="rounded-xl transition hover:scale-[1.04]">
                   <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </Button>
               </PopoverTrigger>
@@ -222,22 +224,23 @@ export const DrawingToolbar = memo(function DrawingToolbar({
             </PopoverContent>
           </Popover>
 
-          <ToolbarItemLabel label="Pen priority" onHover={showHoverLabel} onLeave={() => setHoverLabel(null)}>
+          <ToolbarItemLabel label={isStylusMode ? "Pencil on · fingers navigate" : "Pencil off · fingers draw"} onHover={showHoverLabel} onLeave={() => setHoverLabel(null)}>
             <Button
               type="button"
               variant={isStylusMode ? "default" : "ghost"}
               size="icon"
               className={cn(
-                "rounded-xl transition-all duration-200 hover:scale-[1.04]",
+                "flex-col gap-0.5 rounded-xl transition-all duration-200 hover:scale-[1.04]",
                 isStylusMode && "shadow-[0_8px_18px_-10px_rgba(15,23,42,0.9)]",
               )}
-              aria-label="Pen priority"
-              title={isStylusMode ? "Pen takes over a touch stroke" : "The first contact controls the stroke"}
+              aria-label="Pencil Mode"
+              title={isStylusMode ? "Pencil on. Fingers navigate." : "Pencil off. Fingers draw."}
               aria-pressed={isStylusMode}
               data-active={isStylusMode ? "true" : "false"}
               onClick={() => onStylusModeChange(!isStylusMode)}
             >
               <Pen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="text-[9px] font-semibold leading-none" aria-hidden="true">Pencil</span>
             </Button>
           </ToolbarItemLabel>
         </ToolbarSection>
@@ -257,7 +260,7 @@ export const DrawingToolbar = memo(function DrawingToolbar({
           <ToolbarButton label="Clear all" onHover={showHoverLabel} onLeave={() => setHoverLabel(null)} onClick={onClear}>
             <CircleSlash className="h-3.5 w-3.5" strokeWidth={1.5} />
           </ToolbarButton>
-          <ToolbarButton label="Deselect tool" onHover={showHoverLabel} onLeave={() => setHoverLabel(null)} onClick={onDeselectTool}>
+          <ToolbarButton label="Exit drawing mode" disabled={exitDisabled} onHover={showHoverLabel} onLeave={() => setHoverLabel(null)} onClick={onExit}>
             <X className="h-3.5 w-3.5" strokeWidth={1.5} />
           </ToolbarButton>
         </ToolbarSection>
@@ -338,6 +341,8 @@ function ToolbarButton({
           active && "shadow-[0_8px_18px_-10px_rgba(15,23,42,0.9)]",
         )}
         data-active={active ? "true" : "false"}
+        aria-label={label}
+        aria-pressed={active}
         disabled={disabled}
         onClick={onClick}
       >

@@ -66,9 +66,11 @@ export const createDrawingCanvas = (): HTMLCanvasElement => {
 };
 
 export const resizeCanvas = (canvas: HTMLCanvasElement, width: number, height: number) => {
-  const ratio = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1);
   const cssWidth = Math.max(1, width);
   const cssHeight = Math.max(1, height);
+  const deviceRatio = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio || 1);
+  // Two canvases coexist on the map. Bound their backing stores on large high-DPI displays.
+  const ratio = Math.min(deviceRatio, Math.sqrt(8_388_608 / (cssWidth * cssHeight)));
   const nextWidth = Math.max(1, Math.floor(cssWidth * ratio));
   const nextHeight = Math.max(1, Math.floor(cssHeight * ratio));
 
@@ -144,9 +146,8 @@ export const drawStroke = (
     ctx.quadraticCurveTo(current.x, current.y, midX, midY);
   }
 
-  const penultimate = points[points.length - 2];
   const last = points[points.length - 1];
-  ctx.quadraticCurveTo(penultimate.x, penultimate.y, last.x, last.y);
+  ctx.lineTo(last.x, last.y);
   const avgPressure =
     points.reduce((sum, point) => sum + (point.pressure || 1), 0) / Math.max(1, points.length);
   ctx.lineWidth = Math.max(0.8, width * avgPressure);
@@ -334,26 +335,8 @@ export const drawLabel = (
   ctx.fillText(text, position.x, position.y);
 };
 
-export const isStylusEvent = (event: PointerEvent | TouchEvent): boolean => {
-  if (event instanceof PointerEvent) {
-    return (
-      event.pointerType === 'pen' ||
-      (event as PointerEvent & { isPrimary?: boolean }).isPrimary === false ||
-      event.pressure > 0
-    );
-  }
-  return false;
-};
-
-export const extractPressure = (event: PointerEvent | Touch | MouseEvent): number => {
-  if (event instanceof PointerEvent) {
-    return event.pressure || 0.5;
-  }
-  if (event instanceof Touch) {
-    return (event as Touch & { force?: number }).force || 0.5;
-  }
-  return 0.5;
-};
+export const extractPressure = (event: PointerEvent): number =>
+  event.pointerType === 'pen' ? Math.max(0.3, event.pressure || 0.5) : 1;
 
 export const generateId = (): string => `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
@@ -416,9 +399,7 @@ export const redrawAll = (
       case 'eraser': {
         if (points.length === 0) break;
         const eraserRadius = Math.max(10, width * 3.2 * scale);
-        for (const p of points) {
-          eraserStroke(ctx, p, eraserRadius);
-        }
+        erasePath(ctx, points, eraserRadius);
         break;
       }
     }
@@ -486,14 +467,27 @@ export const findObjectAtPoint = (
   return null;
 };
 
-export const eraserStroke = (
+const erasePath = (
   ctx: CanvasRenderingContext2D,
-  point: DrawingPoint,
-  eraserSize: number,
+  points: DrawingPoint[],
+  radius: number,
 ) => {
+  ctx.save();
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.beginPath();
-  ctx.arc(point.x, point.y, eraserSize, 0, 2 * Math.PI);
-  ctx.fill();
-  ctx.globalCompositeOperation = 'source-over';
+  if (points.length === 1) {
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(points[0].x, points[0].y, radius, 0, 2 * Math.PI);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = radius * 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
+    ctx.stroke();
+  }
+  ctx.restore();
 };

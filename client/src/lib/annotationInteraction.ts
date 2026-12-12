@@ -17,18 +17,3 @@ export function resolveAnnotationInteractionPhase(params: {
   if (selectedAnnotationId) return "selection";
   return "idle";
 }
-
-/** Cursor for the drawing overlay when it is capturing pointer events. */
-export function cursorForAnnotationOverlay(phase: AnnotationInteractionPhase): string {
-  switch (phase) {
-    case "freehand":
-    case "shape":
-      return "crosshair";
-    case "text":
-      return "text";
-    case "selection":
-    case "idle":
-    default:
-      return "inherit";
-  }
-}

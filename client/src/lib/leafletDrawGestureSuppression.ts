@@ -1,36 +1,36 @@
 import type { Map } from "leaflet";
 
-type TapHandler = { disable: () => void; enable: () => void };
+type TapHandler = Pick<Map["dragging"], "enabled" | "disable" | "enable">;
 
-const suppressed = new WeakMap<Map, boolean>();
+type SuppressionOwner = "ink" | "note";
 
-function setHandlers(map: Map, disabled: boolean) {
-  const action = disabled ? "disable" : "enable";
-  map.dragging[action]();
-  map.touchZoom[action]();
-  map.scrollWheelZoom[action]();
-  map.doubleClickZoom[action]();
-  map.boxZoom[action]();
-  map.keyboard[action]();
-  const tap = (map as Map & { tap?: TapHandler }).tap;
-  tap?.[action]?.();
-}
+const suppressed = new WeakMap<Map, {
+  owners: Set<SuppressionOwner>;
+  restore: TapHandler[];
+}>();
 
-/**
- * Synchronous Leaflet gesture suppression for draw strokes (Android).
- * Idempotent per map instance so pointerdown / pointerup pairs stay balanced.
- */
-export function setLeafletDrawGestureSuppression(map: Map | null, wantSuppressed: boolean): void {
+/** Keep Leaflet's pinch handler listening from the very first touch. */
+export function setLeafletDrawGestureSuppression(
+  map: Map | null,
+  owner: SuppressionOwner,
+  wantSuppressed: boolean,
+): void {
   if (!map) return;
-  const was = suppressed.get(map) === true;
-  if (wantSuppressed === was) return;
-  suppressed.set(map, wantSuppressed);
-  setHandlers(map, wantSuppressed);
-}
+  const current = suppressed.get(map);
+  if (wantSuppressed) {
+    if (current) {
+      current.owners.add(owner);
+      return;
+    }
+    const { tap, tapHold } = map as Map & { tap?: TapHandler; tapHold?: TapHandler };
+    const restore = [map.dragging, map.scrollWheelZoom, map.doubleClickZoom, map.boxZoom, map.keyboard, tap, tapHold]
+      .filter((handler): handler is TapHandler => Boolean(handler?.enabled()));
+    suppressed.set(map, { owners: new Set([owner]), restore });
+    for (const handler of restore) handler.disable();
+    return;
+  }
 
-/** Force release if this map was left locked (e.g. hot reload). */
-export function resetLeafletDrawGestureSuppression(map: Map | null): void {
-  if (!map || suppressed.get(map) !== true) return;
-  suppressed.set(map, false);
-  setHandlers(map, false);
+  if (!current?.owners.delete(owner) || current.owners.size > 0) return;
+  suppressed.delete(map);
+  for (const handler of current.restore) handler.enable();
 }

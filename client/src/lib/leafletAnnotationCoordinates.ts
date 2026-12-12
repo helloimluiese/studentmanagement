@@ -30,6 +30,12 @@ export function domPointerEventToMapContainerPoint(map: L.Map, ev: PointerEvent)
   }
 }
 
+/** Match Leaflet's layer coordinate origin for a pending animated view. */
+export function getAnnotationPixelOrigin(map: L.Map, center: L.LatLng, zoom: number): L.Point {
+  const paneOffset = map.layerPointToContainerPoint(L.point(0, 0));
+  return map.project(center, zoom).subtract(map.getSize().divideBy(2)).add(paneOffset).round();
+}
+
 /**
  * Hit-test: whether the Leaflet-resolved container point lies inside the drawable overlay.
  */
