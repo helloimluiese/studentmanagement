@@ -41,15 +41,16 @@ export async function previewIntegrationSource(
   const text = await response.text();
 
   if (!response.ok) {
-    if (input.sourceType === "googleSheets" && response.status === 400) {
-      throw new Error(
-        "Google Sheets returned 400. Make sure the link is a native Google Sheet (not a raw .xlsx file in Google Drive — click File > Save as Google Sheets) and is shared as 'Anyone with the link (Viewer)'."
-      );
-    }
-    if (input.sourceType === "googleSheets" && (response.status === 401 || response.status === 403)) {
-      throw new Error(
-        "Google Sheet is private. Click Share > General access > 'Anyone with the link (Viewer)' and try again."
-      );
+    if (input.sourceType === "googleSheets") {
+      switch (response.status) {
+        case 400:
+          throw new Error("Google Sheets returned 400. Check that the URL opens the intended Google spreadsheet and tab.");
+        case 401:
+        case 403:
+          throw new Error("Google Sheets denied access. Check the access token for this spreadsheet.");
+        default:
+          throw new Error(`Google Sheets returned ${response.status}. Check the source and try again.`);
+      }
     }
     throw new Error(`Source returned ${response.status}: ${text.slice(0, 160)}`);
   }
@@ -57,7 +58,7 @@ export async function previewIntegrationSource(
   const isHtml = contentType.includes("html") || text.trim().toLowerCase().startsWith("<!doctype html>") || text.trim().toLowerCase().startsWith("<html");
   if (isHtml) {
     if (input.sourceType === "googleSheets") {
-      throw new Error("Google Sheet must be public or shared for import.");
+      throw new Error("Google Sheets returned a web page. Check the spreadsheet URL and its access token.");
     }
     throw new Error("Invalid URL. Source returned an HTML page instead of data.");
   }

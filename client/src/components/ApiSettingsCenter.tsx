@@ -30,7 +30,6 @@ export function ApiSettingsCenter({ view }: { view: "sources" | "maintenance" })
 function GoogleSheetsSource() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const settings = useQuery<Record<string, string>>({ queryKey: ["/api/settings"] });
   const batchQuery = useQuery<SyncBatch>({ queryKey: batchKey, staleTime: 20_000 });
   const [sourceUrl, setSourceUrl] = useState("");
   const [token, setToken] = useState("");
@@ -52,13 +51,6 @@ function GoogleSheetsSource() {
   });
 
   useEffect(() => {
-    if (settings.data) {
-      setSourceUrl(settings.data.sheetsUrl ?? "");
-      setToken(settings.data.sheetsToken ?? "");
-    }
-  }, [settings.data]);
-
-  useEffect(() => {
     if (jobStatus !== "completed" && jobStatus !== "failed") return;
     for (const key of ["/api/imports/progress", "/api/students/processed", "/api/gis/overview", "/api/imports/logs", "/api/imports/staging", resolutionReviewQueryKey[0], "/api/schoolRegistry"]) {
       void queryClient.invalidateQueries({ queryKey: [key] });
@@ -68,26 +60,23 @@ function GoogleSheetsSource() {
   const sync = useMutation({
     mutationFn: async () => {
       const source = { sheetsUrl: sourceUrl.trim(), sheetsToken: token.trim() };
-      await apiRequest("POST", "/api/settings", source);
       const result = await apiRequest("POST", "/api/integrations/sync-google-sheets", { ...source, syncMode: mode });
       return result.json() as Promise<{ jobId: string; batchMemory: SyncBatch }>;
     },
     onSuccess: (result) => {
       setJobId(result.jobId);
+      setToken("");
       queryClient.setQueryData(batchKey, result.batchMemory);
       void progressQuery.refetch();
       toast({ title: "Sheet import queued" });
     },
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: ["/api/settings"] }),
   });
   const apply = useMutation({
-    mutationFn: () => apiRequest("POST", "/api/integrations/apply-batch"),
+    mutationFn: (batchId: string) => apiRequest("POST", "/api/integrations/apply-batch", { batchId }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: batchKey });
-      void queryClient.invalidateQueries({ queryKey: ["/api/students/processed"] });
-      void queryClient.invalidateQueries({ queryKey: ["/api/gis/overview"] });
-      toast({ title: "Batch marked as applied" });
+      toast({ title: "Batch marked as reviewed" });
     },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: batchKey }),
   });
   const batch = batchQuery.data?.batchId === "BATCH-INITIAL" ? undefined : batchQuery.data;
   const progress = progressQuery.data;
@@ -101,43 +90,44 @@ function GoogleSheetsSource() {
       <Card>
         <CardHeader><CardTitle>Google Sheets</CardTitle></CardHeader>
         <CardContent>
-          {settings.isError ? <PageState title="Could not load source settings" onRetry={() => void settings.refetch()} /> : (
-            <form className="space-y-4" onSubmit={event => { event.preventDefault(); sync.mutate(); }}>
-              <div className="space-y-2">
-                <Label htmlFor="sheets-url">Spreadsheet URL</Label>
-                <Input id="sheets-url" type="url" required value={sourceUrl} onChange={event => setSourceUrl(event.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/…" disabled={settings.isPending || busy} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="sheets-token">Access token <span className="text-muted-foreground">(optional)</span></Label>
+          <form className="space-y-4" onSubmit={event => { event.preventDefault(); sync.mutate(); }}>
+            <div className="space-y-2">
+              <Label htmlFor="sheets-url">Spreadsheet URL</Label>
+              <Input id="sheets-url" type="url" required value={sourceUrl} onChange={event => setSourceUrl(event.target.value)}
+                placeholder="https://docs.google.com/spreadsheets/d/…" disabled={busy} />
+            </div>
+            <details className="rounded-md border px-3 py-2">
+              <summary className="cursor-pointer text-sm font-medium">Private spreadsheet access</summary>
+              <div className="mt-2 space-y-2">
+                <Label htmlFor="sheets-token">Access token</Label>
                 <Input id="sheets-token" type="password" autoComplete="off" value={token}
-                  onChange={event => setToken(event.target.value)} disabled={settings.isPending || busy} />
+                  onChange={event => setToken(event.target.value)} disabled={busy} />
               </div>
-              <fieldset className="space-y-2" disabled={busy}>
-                <legend className="text-sm font-medium">Batch approval</legend>
-                <RadioGroup value={mode} onValueChange={setMode} className="flex flex-wrap gap-x-5 gap-y-2">
-                  <Label className="flex items-center gap-2"><RadioGroupItem value="staging" disabled={busy} /> Manual approval</Label>
-                  <Label className="flex items-center gap-2"><RadioGroupItem value="live" disabled={busy} /> Record as applied</Label>
-                </RadioGroup>
-                <p className="text-xs text-muted-foreground">Both options import into the active roster. Manual approval leaves the batch open for review.</p>
-              </fieldset>
-              <Button type="submit" disabled={settings.isPending || busy || !sourceUrl.trim()}>
-                {sync.isPending ? "Connecting…" : processing ? "Importing…" : "Sync spreadsheet"}
-              </Button>
-              {sync.isError && <p role="alert" className="text-sm text-destructive">{sync.error.message}</p>}
-              {processing && <div className="space-y-2" role="status">
-                <p className="text-sm">{progress?.isProcessing && progress.total > 0
-                  ? `${progress.processed.toLocaleString()} of ${progress.total.toLocaleString()} rows processed`
-                  : "Waiting for the import worker…"}</p>
-                {progress?.isProcessing && <Progress value={progress.percentage} aria-label="Import progress" />}
-              </div>}
-              {jobQuery.isError && <PageState title="Could not check import status" onRetry={() => void jobQuery.refetch()} />}
-              {jobStatus === "failed" && <p role="alert" className="text-sm text-destructive">Import failed. Check the source and try again.</p>}
-              {jobStatus === "completed" && <p role="status" className="text-sm">
-                {progress?.errors ? `Import finished with ${progress.errors.toLocaleString()} row errors.` : "Import finished."}
-              </p>}
-            </form>
-          )}
+            </details>
+            <fieldset className="space-y-2" disabled={busy}>
+              <legend className="text-sm font-medium">Batch review</legend>
+              <RadioGroup value={mode} onValueChange={setMode} className="flex flex-wrap gap-x-5 gap-y-2">
+                <Label className="flex items-center gap-2"><RadioGroupItem value="staging" disabled={busy} /> Leave open for review</Label>
+                <Label className="flex items-center gap-2"><RadioGroupItem value="live" disabled={busy} /> Mark as reviewed on import</Label>
+              </RadioGroup>
+              <p className="text-xs text-muted-foreground">Sync updates the active roster. This option tracks whether the batch has been reviewed.</p>
+            </fieldset>
+            <Button type="submit" disabled={busy || !sourceUrl.trim()}>
+              {sync.isPending ? "Connecting…" : processing ? "Importing…" : "Sync spreadsheet"}
+            </Button>
+            {sync.isError && <p role="alert" className="text-sm text-destructive">{sync.error.message}</p>}
+            {processing && <div className="space-y-2" role="status">
+              <p className="text-sm">{progress?.isProcessing && progress.total > 0
+                ? `${progress.processed.toLocaleString()} of ${progress.total.toLocaleString()} rows processed`
+                : "Waiting for the import worker…"}</p>
+              {progress?.isProcessing && <Progress value={progress.percentage} aria-label="Import progress" />}
+            </div>}
+            {jobQuery.isError && <PageState title="Could not check import status" onRetry={() => void jobQuery.refetch()} />}
+            {jobStatus === "failed" && <p role="alert" className="text-sm text-destructive">Import failed. Check the source and try again.</p>}
+            {jobStatus === "completed" && <p role="status" className="text-sm">
+              {progress?.errors ? `Import finished with ${progress.errors.toLocaleString()} row errors.` : "Import finished."}
+            </p>}
+          </form>
         </CardContent>
       </Card>
       <Card>
@@ -151,13 +141,11 @@ function GoogleSheetsSource() {
                 <dt className="text-muted-foreground">Batch</dt><dd className="break-all">{batch.batchId}</dd>
                 <dt className="text-muted-foreground">Rows queued</dt><dd>{batch.totalRecords.toLocaleString()}</dd>
                 <dt className="text-muted-foreground">Fetched</dt><dd>{new Date(batch.fetchedAt).toLocaleString()}</dd>
-                <dt className="text-muted-foreground">Approval</dt><dd>{batch.status === "applied" ? "Applied" : "Awaiting approval"}</dd>
+                <dt className="text-muted-foreground">Review</dt><dd>{batch.status === "applied" ? "Reviewed" : "Awaiting review"}</dd>
               </dl>
               {batch.status === "staged" && <Button variant="outline" disabled={busy || apply.isPending || jobStatus === "failed"}
-                onClick={() => {
-                  if (window.confirm("Apply this batch? This also marks all current student records with a pending map review as mapped.")) apply.mutate();
-                }}>
-                {apply.isPending ? "Applying…" : "Apply batch"}
+                onClick={() => apply.mutate(batch.batchId)}>
+                {apply.isPending ? "Saving…" : "Mark as reviewed"}
               </Button>}
               {apply.isError && <p role="alert" className="text-sm text-destructive">{apply.error.message}</p>}
             </>

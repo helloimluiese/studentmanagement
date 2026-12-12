@@ -890,7 +890,9 @@ export function AdminPortalWorkspace({
               {dataTab === "live-feed" && (
                 <section className="m-0 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4 sm:p-6">
 
-                <PageHeader title="Sync feed" />
+                <PageHeader title="Sync feed" actions={
+                  <Button size="sm" variant="outline" asChild><Link href="/data">Import spreadsheet</Link></Button>
+                } />
                 <TableToolbar
                   searchQuery={feedSearch}
                   onSearchChange={setFeedSearch}
@@ -937,7 +939,7 @@ export function AdminPortalWorkspace({
                             <TableCell colSpan={8} className="h-32 text-center">
                               <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-muted-foreground/60" />
                               <p className="text-sm font-medium text-foreground">No students found</p>
-                              <p className="text-xs text-muted-foreground">Wait for next API sync or import from CSV.</p>
+                              <p className="text-xs text-muted-foreground">Imported students will appear here.</p>
                             </TableCell>
                           </TableRow>
                         ) : (

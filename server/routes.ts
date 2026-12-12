@@ -136,8 +136,6 @@ const upload = multer({
   },
 });
 
-const SENSITIVE_SETTING_KEY_PATTERN = /(token|secret|password|apikey|api_key|private_key)/i;
-
 function parsePositiveIntId(raw: string | string[] | undefined): number | null {
   const val = Array.isArray(raw) ? raw[0] : raw;
   if (!val) return null;
@@ -927,10 +925,10 @@ export async function registerRoutes(
         return res.json(JSON.parse(records[0].value));
       }
 
-      const totalStudents = await db.select().from(studentsProcessed);
+      const [roster] = await db.select({ total: count() }).from(studentsProcessed);
       res.json({
         batchId: "BATCH-INITIAL",
-        totalRecords: totalStudents.length,
+        totalRecords: roster.total,
         fetchedAt: new Date().toISOString(),
         status: "applied",
         appliedAt: new Date().toISOString(),
@@ -943,35 +941,26 @@ export async function registerRoutes(
   app.post("/api/integrations/apply-batch", isAdmin, writeLimiter, async (req, res) => {
     try {
       const db = getDb();
-      const now = new Date().toISOString();
-
-      const records = await db.select().from(systemSettings).where(eq(systemSettings.key, "last_batch_memory"));
-      let memory = records.length > 0 && records[0].value ? JSON.parse(records[0].value) : {};
-
-      memory.status = "applied";
-      memory.appliedAt = now;
-
-      const existing = await db.select().from(systemSettings).where(eq(systemSettings.key, "last_batch_memory"));
-      if (existing.length > 0) {
-        await db.update(systemSettings).set({ value: JSON.stringify(memory) }).where(eq(systemSettings.key, "last_batch_memory"));
-      } else {
-        await db.insert(systemSettings).values({ key: "last_batch_memory", value: JSON.stringify(memory) });
-      }
-
-      await db.update(studentsProcessed)
-        .set({ mappingStatus: "mapped", syncedAt: new Date() })
-        .where(eq(studentsProcessed.mappingStatus, "needs_review"));
-
-      await db.insert(mappingLogs).values({
-        action: "Batch Applied to Live Feed",
-        matchedRule: "Manual Batch Approval",
-        notes: `Applied batch ${memory.batchId || 'N/A'} (${memory.totalRecords || 0} records) to Live Mapping.`,
+      const memory = await db.transaction(async (tx) => {
+        const batchKey = eq(systemSettings.key, "last_batch_memory");
+        const [record] = await tx.select({ value: systemSettings.value }).from(systemSettings).where(batchKey).for("update");
+        if (!record?.value) return null;
+        const batch = JSON.parse(record.value);
+        if (!batch.batchId || batch.batchId !== req.body?.batchId) return null;
+        if (batch.status === "applied") return batch;
+        const reviewed = { ...batch, status: "applied", appliedAt: new Date().toISOString() };
+        await tx.update(systemSettings).set({ value: JSON.stringify(reviewed) }).where(batchKey);
+        await tx.insert(mappingLogs).values({
+          action: "Spreadsheet Batch Reviewed",
+          matchedRule: "Manual Batch Review",
+          notes: `Marked batch ${batch.batchId} as reviewed.`,
+        });
+        return reviewed;
       });
-
-      enterpriseCache.invalidate("gis:");
-      res.json({ success: true, message: `Batch ${memory.batchId || ''} committed to Live GIS Mapping!`, memory });
+      if (!memory) return res.status(409).json({ message: "The active batch changed. Refresh and review the latest batch." });
+      res.json({ success: true, message: "Batch marked as reviewed.", memory });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to apply batch" });
+      res.status(500).json({ success: false, message: err.message || "Failed to mark the batch as reviewed" });
     }
   });
 
@@ -989,6 +978,9 @@ export async function registerRoutes(
       };
 
       const result = await previewIntegrationSource(payload);
+      if (result.records.length === 0) {
+        return res.status(400).json({ success: false, message: "The selected sheet has no data rows to import." });
+      }
 
       // Auto-map Google Sheet columns (supports both standard headers and Trimex's 25-column enrollment sheet format)
       const mappedRecords = result.records.map((r: any) => {
@@ -1074,12 +1066,12 @@ export async function registerRoutes(
         success: true,
         jobId: syncJob.id,
         message: syncMode === "staging"
-          ? `Staged batch of ${mappedRecords.length} records. Review or click Apply to commit.`
-          : `Auto-sync started for ${mappedRecords.length} records. Live mapping active.`,
+          ? `Queued ${mappedRecords.length} spreadsheet rows. The batch is open for review.`
+          : `Queued ${mappedRecords.length} spreadsheet rows and marked the batch as reviewed.`,
         batchMemory
       });
     } catch (err: any) {
-      console.error("Auto-sync error:", err);
+      console.error("Spreadsheet sync error:", err);
       const msg = err?.message || "Failed to sync";
       const isClientError = /google sheet|spreadsheet id|invalid url|public or shared|returned 40[0134]/i.test(msg);
       res.status(isClientError ? 400 : 500).json({ success: false, message: msg });
@@ -1147,17 +1139,9 @@ export async function registerRoutes(
 
   app.get("/api/settings", async (req, res) => {
     const db = getDb();
-    const records = await db.select().from(systemSettings);
-    const callerIsAdmin = Boolean(req.isAuthenticated && req.isAuthenticated() && (req.user as any)?.role === "admin");
-    // Mask sensitive integration tokens/secrets for non-admin or unauthenticated callers
-    const settingsMap = records.reduce((acc: Record<string, string>, curr: any) => {
-      if (!callerIsAdmin && SENSITIVE_SETTING_KEY_PATTERN.test(curr.key)) {
-        return acc;
-      }
-      acc[curr.key] = curr.value;
-      return acc;
-    }, {});
-    res.json(settingsMap);
+    const [theme] = await db.select({ value: systemSettings.value }).from(systemSettings)
+      .where(eq(systemSettings.key, "login_theme")).limit(1);
+    res.json(theme ? { login_theme: theme.value } : {});
   });
 
   app.post("/api/settings", isAdmin, writeLimiter, async (req, res) => {
