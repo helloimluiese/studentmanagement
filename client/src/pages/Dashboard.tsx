@@ -1,7 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Edit, GraduationCap, Layers, Map as MapIcon, MonitorPlay, Palette, SlidersHorizontal, XCircle } from "lucide-react";
+import { ChartColumn, ChevronLeft, Edit, GraduationCap, Layers, Map as MapIcon, MonitorPlay, Palette, XCircle } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useLocation } from "wouter";
 import { WorkspaceShell } from "@/components/WorkspaceShell";
+import { ControlTooltip } from "@/components/ui/tooltip";
 import { PageSkeleton, PageState } from "@/components/ui/workspace-page";
 import { workspaceDestinations, type Destination } from "@/lib/workspaceNavigation";
 import { GEO_BOUNDS, isStudentActive } from "@shared/constants";
@@ -137,6 +139,12 @@ export default function Dashboard({ destination }: { destination: Destination })
         : undefined;
   const gist = useGisOverview(panel === "overview");
   const importsQuery = useImportLogs(user?.role === "admin" && (panel === "overview" || destination.section === "import-logs"));
+  const pageDataLoading = mainTab !== "map" && (
+    (needsRoster && processedStudentsQuery.isLoading)
+    || (needsSchools && schoolsQuery.isLoading)
+    || (panel === "overview" && gist.isLoading)
+    || (destination.section === "import-logs" && importsQuery.isLoading)
+  );
   const { data: dbBarangays = [] } = useQuery<any[]>({ queryKey: ["/api/barangay-registry"], enabled: mainTab === "map" });
   const { data: departments = [] } = useQuery<any[]>({ queryKey: ["/api/departments"] });
   const schoolPinsPending = useRef(new Set<number>());
@@ -151,6 +159,7 @@ export default function Dashboard({ destination }: { destination: Destination })
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistentState(`${STORAGE_PREFIX}:sidebar-collapsed`, false);
   const [selectedMapSchoolId, setSelectedMapSchoolId] = useState<number | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const reduceMapMotion = useReducedMotion();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [bulkMergeOpen, setBulkMergeOpen] = useState(false);
   const [savedMapViewMode, setMapViewMode] = usePersistentState<"schools" | "scholars">(`${STORAGE_PREFIX}:map-view-mode`, "schools");
@@ -516,17 +525,18 @@ export default function Dashboard({ destination }: { destination: Destination })
                 isPresenting && "min-h-[100dvh]",
               )}
             >
-            {!isPresenting && !mobileSidebarOpen && (
+            {!isPresenting && (
+              <ControlTooltip label={mobileSidebarOpen ? "Close map stats" : "Map stats"}>
               <Button
-                variant="secondary"
-                size="icon"
-                className="absolute left-3 top-3 z-[1140] size-11 rounded-xl border border-border/60 bg-card/95 text-foreground shadow-md hover:bg-muted lg:hidden"
-                onClick={() => setMobileSidebarOpen(true)}
-                title="Open map filters and stats"
+                variant="outline"
+                className="gis-map-action absolute left-3 top-3 z-[1140] lg:hidden"
+                onClick={() => setMobileSidebarOpen(open => !open)}
                 aria-label="Open map filters and stats"
+                aria-expanded={mobileSidebarOpen}
               >
-                <SlidersHorizontal aria-hidden />
+                <ChartColumn aria-hidden />
               </Button>
+              </ControlTooltip>
             )}
 
             {/* PRESENTATION SETTINGS OVERLAY */}
@@ -585,14 +595,24 @@ export default function Dashboard({ destination }: { destination: Destination })
               </div>
             )}
 
+            <AnimatePresence initial={false}>
             {mobileSidebarOpen && (
-              <>
-              <button type="button" tabIndex={-1} aria-label="Close map filters and stats"
+              <motion.button key="stats-backdrop" type="button" tabIndex={-1} aria-label="Close map filters and stats"
                 className="absolute inset-0 z-[1150] bg-black/35 lg:hidden"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0, pointerEvents: "none" }}
+                transition={{ duration: reduceMapMotion ? 0 : 0.18 }}
                 onClick={() => setMobileSidebarOpen(false)} />
-              <aside aria-label="Map filters and stats"
+            )}
+            {mobileSidebarOpen && (
+              <motion.aside key="mobile-stats" aria-label="Map filters and stats"
                 className="gis-liquid-glass gis-liquid-glass-map absolute left-0 top-0 z-[1160] flex h-full w-[min(320px,calc(100vw-1rem))] flex-col overflow-y-auto border-r border-border/40 bg-card/95 p-3 shadow-xl lg:hidden gis-custom-scrollbar"
                 data-gis-draw-occlude="left"
+                initial={{ x: reduceMapMotion ? 0 : -20, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: reduceMapMotion ? 0 : -12, opacity: 0, pointerEvents: "none" }}
+                transition={{ duration: reduceMapMotion ? 0 : 0.22, ease: [0.2, 0, 0, 1] }}
               >
                 <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
                   <div className="flex items-center gap-3">
@@ -646,14 +666,19 @@ export default function Dashboard({ destination }: { destination: Destination })
                   </div>
                   {locationsList}
                 </div>
-              </aside>
-              </>
+              </motion.aside>
             )}
+            </AnimatePresence>
 
+            <AnimatePresence initial={false}>
             {!sidebarCollapsed && (
-              <aside
+              <motion.aside key="desktop-stats"
                 className="gis-liquid-glass gis-liquid-glass-map absolute left-0 top-0 z-[45] hidden h-full w-[320px] flex-col overflow-y-auto border-r border-border/40 bg-card/95 p-3 shadow-sm lg:flex gis-custom-scrollbar"
                 data-gis-draw-occlude="left"
+                initial={{ x: reduceMapMotion ? 0 : -16, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: reduceMapMotion ? 0 : -12, opacity: 0, pointerEvents: "none" }}
+                transition={{ duration: reduceMapMotion ? 0 : 0.22, ease: [0.2, 0, 0, 1] }}
               >
               <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
                 <div className="flex items-center gap-3">
@@ -707,21 +732,23 @@ export default function Dashboard({ destination }: { destination: Destination })
                 </div>
                 {locationsList}
               </div>
-            </aside>
+            </motion.aside>
             )}
+            </AnimatePresence>
 
             <div className="relative isolate flex h-full min-h-0 min-w-0 flex-1 flex-col">
               {sidebarCollapsed && (
+                <ControlTooltip label="Map stats" container={isPresenting ? presentationStageRef.current : undefined}>
                 <Button
-                  variant="secondary"
-                  size="icon"
-                  className="absolute left-3 top-3 z-[1140] hidden h-9 w-9 rounded-full border border-border/60 bg-card/85 text-foreground shadow-md backdrop-blur-xl hover:bg-muted lg:inline-flex"
+                  variant="outline"
+                  className="gis-map-action absolute left-3 top-3 z-[1140] hidden lg:inline-flex"
                   onClick={() => setSidebarCollapsed(false)}
-                  title="Expand sidebar"
-                  aria-label="Expand sidebar"
+                  aria-label="Expand map stats"
+                  aria-expanded={false}
                 >
-                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <ChartColumn aria-hidden />
                 </Button>
+                </ControlTooltip>
               )}
               
               {isPresenting && sidebarCollapsed && selectedCluster && (
@@ -760,7 +787,10 @@ export default function Dashboard({ destination }: { destination: Destination })
           </div>
         )}
 
-        {mainTab === "admin" && (
+        {pageDataLoading && <PageSkeleton label={`Loading ${destination.label.toLowerCase()}`}
+          layout={panel === "overview" ? "dashboard" : panel === "analytics" ? "analytics" : "table"} />}
+
+        {mainTab === "admin" && !pageDataLoading && (
           <Suspense fallback={<PageSkeleton layout={panel === "overview" ? "dashboard" : panel === "settings" ? "settings" : "table"} />}>
               <AdminPortalWorkspace
                 duplicateIds={duplicateIds}
@@ -835,7 +865,7 @@ export default function Dashboard({ destination }: { destination: Destination })
 
         {mainTab === "staging" && <Suspense fallback={<PageSkeleton />}><StagedImports /></Suspense>}
 
-        {mainTab === "analytics" && (
+        {mainTab === "analytics" && !pageDataLoading && (
           <Suspense fallback={<PageSkeleton label="Loading enrollment analytics" layout="analytics" />}>
               <div className="workspace-scroll gis-custom-scrollbar">
                 <div className="workspace-page">

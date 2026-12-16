@@ -22,7 +22,7 @@ if (typeof window !== "undefined" && L && L.TileLayer && L.TileLayer.prototype) 
     (L.TileLayer.prototype as any).__roundedZoomPatched = true;
   }
 }
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Building2,
   Check,
@@ -41,13 +41,13 @@ import {
   Moon,
   Mountain,
   Navigation,
-  Pen,
+  PencilLine,
   Plus,
   RotateCcw,
-  SlidersHorizontal,
   Sparkles,
   Zap,
   X,
+  Wrench,
 } from "lucide-react";
 import { useSchools } from "@/hooks/use-schools";
 import { useMapInteractionProfile } from "@/hooks/useMapInteractionProfile";
@@ -55,6 +55,7 @@ import { useDrawing } from "@/hooks/useDrawing";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ControlTooltip } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
 import { DrawingToolbar } from "./DrawingToolbar";
 import { DrawingCanvas } from "./DrawingCanvas";
@@ -705,6 +706,8 @@ export default function MapWrapper({
   const customizationTitleId = useId();
   const mapControlsId = useId();
   const [mapControlsOpen, setMapControlsOpen] = useState(false);
+  const reduceMapMotion = useReducedMotion();
+  const mapTooltipContainer = isPresenting ? document.getElementById("gis-presentation-stage") : undefined;
   const interactionProfile = useMapInteractionProfile();
   const uiMapSettings = useMemo(() => normalizeMapDisplaySettings(mapSettings), [mapSettings]);
   const tileConfig = useMemo(() => resolveBasemapTileUrl(uiMapSettings), [uiMapSettings]);
@@ -945,28 +948,35 @@ export default function MapWrapper({
         />
       )}
 
-      <div className="pointer-events-none absolute right-4 top-4 z-[9999] flex flex-col items-end gap-2" data-gis-draw-occlude="right">
-        <div className={cn(
-          "gis-map-controls pointer-events-auto flex items-center gap-1",
-          mapControlsOpen && "gis-liquid-glass rounded-full border border-border/60 bg-card/95 p-1.5 text-card-foreground shadow-xl",
-        )}>
-          <div id={mapControlsId} hidden={!mapControlsOpen}>
+      <div className="pointer-events-none absolute right-3 top-3 z-[9999] flex flex-col items-end gap-2">
+        <div className="relative flex items-center" data-gis-draw-occlude="right">
+          <AnimatePresence initial={false}>
             {mapControlsOpen && (
-              <div className="flex items-center gap-1">
+              <motion.div
+                id={mapControlsId}
+                key="map-options"
+                className="gis-map-tool-palette pointer-events-auto absolute right-full top-0 mr-2 flex h-11 items-center gap-1 rounded-full border px-1 shadow-md"
+                data-gis-draw-occlude="right"
+                initial={{ opacity: 0, x: reduceMapMotion ? 0 : 8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: reduceMapMotion ? 0 : 6, pointerEvents: "none" }}
+                transition={{ duration: reduceMapMotion ? 0 : 0.22, ease: [0.2, 0, 0, 1] }}
+              >
                 {onMapSettingChange && (
                   <Popover>
+                    <ControlTooltip label="Map layers and theme" container={mapTooltipContainer}>
                     <PopoverTrigger asChild>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="gis-control-button h-11 w-11 rounded-full"
-                        title="Map layers & theme"
+                        className="gis-map-tool-option"
                         aria-label="Map layers and theme"
                       >
-                        <Layers className="control-button-icon h-4 w-4" strokeWidth={1.75} />
+                        <Layers aria-hidden />
                       </Button>
                     </PopoverTrigger>
+                    </ControlTooltip>
                     <PopoverContent
                       align="end"
                       sideOffset={10}
@@ -1113,88 +1123,86 @@ export default function MapWrapper({
                 )}
 
                 {onPresentationChange && (
+                  <ControlTooltip label={isPresenting ? "Exit presentation" : "Presentation mode"} container={mapTooltipContainer}>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className={cn(
-                      "gis-control-button h-11 w-11 rounded-full",
-                      isPresenting && "is-active is-presentation-active",
-                    )}
-                    title={isPresenting ? "Exit presentation" : "Presentation mode"}
+                    className="gis-map-tool-option"
+                    aria-label={isPresenting ? "Exit presentation" : "Presentation mode"}
                     aria-pressed={isPresenting}
                     onClick={() => onPresentationChange(!isPresenting)}
                   >
-                    <MonitorPlay className="control-button-icon h-4 w-4" strokeWidth={1.75} />
+                    <MonitorPlay aria-hidden />
                   </Button>
+                  </ControlTooltip>
                 )}
 
                 {onDrawSettingChange && (
+                  <ControlTooltip label={drawSettings.annotationVisibility ? "Hide annotations" : "Show annotations"} container={mapTooltipContainer}>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="gis-control-button h-11 w-11 rounded-full"
-                    title={drawSettings.annotationVisibility ? "Hide all annotations" : "Show annotations"}
+                    className="gis-map-tool-option"
                     aria-label="Show map annotations"
                     aria-pressed={drawSettings.annotationVisibility}
                     onClick={() => onDrawSettingChange("annotationVisibility", !drawSettings.annotationVisibility)}
                   >
                     {drawSettings.annotationVisibility ? (
-                      <Eye className="control-button-icon h-4 w-4" strokeWidth={1.75} />
+                      <Eye aria-hidden />
                     ) : (
-                      <EyeOff className="control-button-icon h-4 w-4" strokeWidth={1.75} />
+                      <EyeOff aria-hidden />
                     )}
                   </Button>
+                  </ControlTooltip>
                 )}
 
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "gis-control-button h-11 w-11 rounded-full transition-transform",
-                    isDrawingEnabled && "is-active is-draw-active",
-                  )}
-                  onClick={() => {
-                    if (drawSettings.lockDrawingMode && isDrawingEnabled) return;
-                    setDrawingEnabled(!isDrawingEnabled);
-                  }}
-                  aria-label="Toggle drawing tools"
-                  aria-pressed={isDrawingEnabled}
-                  title="Draw tools"
-                >
-                  <Pen className="control-button-icon h-4 w-4" strokeWidth={1.75} />
-                </Button>
-              </div>
+                <ControlTooltip label={isDrawingEnabled ? "Close drawing tools" : "Draw"} container={mapTooltipContainer}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="gis-map-tool-option"
+                    disabled={drawSettings.lockDrawingMode && isDrawingEnabled}
+                    onClick={() => {
+                      setMapControlsOpen(false);
+                      setDrawingEnabled(!isDrawingEnabled);
+                    }}
+                    aria-label="Toggle drawing tools"
+                    aria-pressed={isDrawingEnabled}
+                  >
+                    <PencilLine aria-hidden />
+                  </Button>
+                </ControlTooltip>
+              </motion.div>
             )}
-          </div>
+          </AnimatePresence>
+          <ControlTooltip label={mapControlsOpen ? "Close map tools" : "Map tools"} container={mapTooltipContainer}>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="gis-control-button h-11 w-11 rounded-full"
+            className="gis-map-action gis-map-tools-trigger pointer-events-auto"
             aria-controls={mapControlsId}
             aria-expanded={mapControlsOpen}
             aria-label={mapControlsOpen ? "Hide map tools" : "Show map tools"}
-            title={mapControlsOpen ? "Hide map tools" : "Show map tools"}
             onClick={() => setMapControlsOpen(open => !open)}
           >
-            {mapControlsOpen ? (
-              <X className="control-button-icon h-4 w-4" aria-hidden />
-            ) : (
-              <SlidersHorizontal className="control-button-icon h-4 w-4" aria-hidden />
-            )}
+            <Wrench aria-hidden />
           </Button>
+          </ControlTooltip>
         </div>
 
         <AnimatePresence>
           {isDrawingEnabled && (
             <motion.div
               className="pointer-events-auto flex justify-end"
-              initial={{ opacity: 0, y: -8 }}
+              data-gis-draw-occlude="right"
+              initial={{ opacity: 0, y: reduceMapMotion ? 0 : -6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.18 }}
+              exit={{ opacity: 0, y: reduceMapMotion ? 0 : -4, pointerEvents: "none" }}
+              transition={{ duration: reduceMapMotion ? 0 : 0.2, ease: [0.2, 0, 0, 1] }}
             >
               <DrawingToolbar
                 mode={drawing.mode}

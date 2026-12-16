@@ -29,4 +29,20 @@ const TooltipContent = React.forwardRef<
 ))
 TooltipContent.displayName = TooltipPrimitive.Content.displayName
 
+export function ControlTooltip({ label, children, side = "bottom", container }: {
+  label: string;
+  children: React.ReactElement;
+  side?: React.ComponentPropsWithoutRef<typeof TooltipContent>["side"];
+  container?: HTMLElement | null;
+}) {
+  return (
+    <Tooltip delayDuration={250}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipPortal container={container}>
+        <TooltipContent side={side} className="z-[10020] text-xs motion-reduce:animate-none">{label}</TooltipContent>
+      </TooltipPortal>
+    </Tooltip>
+  );
+}
+
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider, TooltipPortal }
